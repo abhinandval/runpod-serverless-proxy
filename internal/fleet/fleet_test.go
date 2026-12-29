@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -47,6 +48,7 @@ type fakeRunPod struct {
 	secrets   map[string]string // name -> value
 	writes    []string          // method and path of everything but GET
 	reject    func(method, path string) (status int, detail string)
+	override  map[string]any // values used instead of what a create asks for
 	next      int
 }
 
@@ -111,6 +113,9 @@ func (f *fakeRunPod) RoundTrip(r *http.Request) (*http.Response, error) {
 		body["id"], body["version"] = fmt.Sprintf("ep%d", f.next), 1
 		if gpu, ok := body["gpu"].(map[string]any); ok && gpu["minCudaVersion"] == nil {
 			gpu["minCudaVersion"] = "12.0"
+		}
+		for k, v := range f.override {
+			body[k] = v
 		}
 		f.endpoints[body["id"].(string)] = body
 		answer(201, body)
@@ -382,5 +387,183 @@ func TestPlanForTheHuggingFaceSecret(t *testing.T) {
 	}
 	if p, _ := build(t, f, c, record.FleetState{}); p.Secret.Action != Keep || p.Secret.Note == "" {
 		t.Errorf("somebody else's: %+v", p.Secret)
+	}
+}
+
+// apply plans and applies against a database that survives between calls.
+func apply(t *testing.T, f *fakeRunPod, cfg *config.Config, store *record.Fleet, prune bool) (string, error) {
+	t.Helper()
+	st := stateOf(t, store)
+	p, err := Build(context.Background(), cfg, st, f.client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.writes = nil
+	var log strings.Builder
+	a := &Applier{Client: f.client(), Store: store, Prune: prune, Logf: func(s string, v ...any) { fmt.Fprintf(&log, s+"\n", v...) }}
+	err = a.Apply(context.Background(), p, cfg.Fleet.HFToken)
+	return log.String(), err
+}
+
+func openStore(t *testing.T) *record.Fleet {
+	t.Helper()
+	s, err := record.OpenFleet(filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func stateOf(t *testing.T, s *record.Fleet) record.FleetState {
+	t.Helper()
+	st, err := s.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestApplyLifecycle(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	f.endpoints["other"] = map[string]any{"id": "other", "name": "rsp-not-ours"}
+	c := parse(t, base)
+	c.Fleet.HFToken = "hf_1"
+
+	if log, err := apply(t, f, c, store, false); err != nil || !strings.Contains(log, "created endpoint rsp-qwen (ep1)") {
+		t.Fatalf("create: %v\n%s", err, log)
+	}
+	if f.secrets["rsp-hf-token"] != "hf_1" || strings.Contains(fmt.Sprint(f.endpoints["ep1"]), "hf_1") {
+		t.Errorf("the token must be in the secret and nowhere else: %v %v", f.secrets, f.endpoints["ep1"])
+	}
+	st := stateOf(t, store)
+	if d := st.Deployments["qwen"]; d.EndpointID != "ep1" || d.Version != 1 || d.Image == "" {
+		t.Errorf("recorded %+v", d)
+	}
+	Resolve(c, st)
+	if got := c.Units["qwen"].BaseURL(); got != "https://ep1.api.runpod.ai" {
+		t.Errorf("the gateway would use %q", got)
+	}
+
+	// Again: nothing to do.
+	c = parse(t, base)
+	c.Fleet.HFToken = "hf_1"
+	p, out := build2(t, f, c, st)
+	if p.Pending(true) {
+		t.Errorf("a second apply has work to do:\n%s", out)
+	}
+
+	// A new token and a new image.
+	c = parse(t, strings.Replace(base, "sha-abc", "sha-def", 1))
+	c.Fleet.HFToken = "hf_2"
+	log, err := apply(t, f, c, store, false)
+	if err != nil || fmt.Sprint(f.writes) != "[PATCH /v2/account/secrets/id-rsp-hf-token PATCH /v2/serverless/ep1]" {
+		t.Fatalf("update: %v writes %v", err, f.writes)
+	}
+	if f.secrets["rsp-hf-token"] != "hf_2" || !strings.HasSuffix(f.endpoints["ep1"]["image"].(string), ":sha-def") || !strings.Contains(log, "may still answer the first requests") {
+		t.Errorf("after the update: %v %v\n%s", f.secrets, f.endpoints["ep1"], log)
+	}
+
+	// The unit goes away: only --prune deletes, and only what we recorded.
+	empty := parse(t, "fleet: {}")
+	if _, err := apply(t, f, empty, store, false); err != nil || len(f.writes) != 0 {
+		t.Errorf("without prune: %v writes %v", err, f.writes)
+	}
+	if _, err := apply(t, f, empty, store, true); err != nil || fmt.Sprint(f.writes) != "[DELETE /v2/serverless/ep1]" {
+		t.Errorf("with prune: %v writes %v", err, f.writes)
+	}
+	if len(stateOf(t, store).Deployments) != 0 || f.endpoints["other"] == nil {
+		t.Errorf("state %+v endpoints %v", stateOf(t, store), f.endpoints)
+	}
+}
+
+// build2 is build for an account that has been written to before.
+func build2(t *testing.T, f *fakeRunPod, c *config.Config, st record.FleetState) (*Plan, string) {
+	f.writes = nil
+	return build(t, f, c, st)
+}
+
+func TestApplyFailures(t *testing.T) {
+	c := parse(t, base)
+	refuse := func(status int, detail string) func(string, string) (int, string) {
+		return func(string, string) (int, string) { return status, detail }
+	}
+	for name, tc := range map[string]struct {
+		status  int
+		detail  string
+		want    string
+		pending bool // the next plan must look for the endpoint by name
+	}{
+		"flashboot quota": {400, "FlashBoot limit reached for your plan", "set flashboot: off", false},
+		"reserved name":   {400, "endpoint template names must be unique", "keeps a deleted endpoint's name for a while", false},
+		"no permission":   {403, "forbidden", "management key may not", false},
+		"other":           {422, "disk too large", "disk too large", false},
+		"unclear":         {502, "bad gateway", "unclear whether the endpoint was created", true},
+	} {
+		f, store := newFake(t), openStore(t)
+		f.reject = refuse(tc.status, tc.detail)
+		_, err := apply(t, f, c, store, false)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.detail) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if _, left := stateOf(t, store).Deployments["qwen"]; left != tc.pending {
+			t.Errorf("%s: recorded = %v, want %v", name, left, tc.pending)
+		}
+	}
+}
+
+func TestApplyRecordsWhatItTakesOver(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	c := parse(t, base+"    endpoint_id: ep1\n")
+	f.deploy(c, "qwen")
+	if _, err := apply(t, f, c, store, false); err != nil || len(f.writes) != 0 {
+		t.Errorf("err = %v writes = %v", err, f.writes)
+	}
+	if d := stateOf(t, store).Deployments["qwen"]; d.EndpointID != "ep1" || d.SpecHash == "" {
+		t.Errorf("recorded %+v", d)
+	}
+}
+
+func TestApplyContinuesPastAFailedUnit(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	c := parse(t, base)
+	c.Units["another"] = c.Units["qwen"]
+	refused := false
+	f.reject = func(string, string) (int, string) {
+		if !refused {
+			refused = true
+			return 400, "no"
+		}
+		return 0, ""
+	}
+	if _, err := apply(t, f, c, store, false); err == nil || !strings.Contains(err.Error(), "another: ") || len(f.endpoints) != 1 {
+		t.Errorf("err = %v endpoints = %v", err, f.endpoints)
+	}
+}
+
+func TestDeleteLooksAgainFirst(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	if _, err := apply(t, f, parse(t, base), store, false); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Build(context.Background(), parse(t, "fleet: {}"), stateOf(t, store), f.client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.endpoints["ep1"]["name"] = "production" // renamed while we waited for an answer
+	a := &Applier{Client: f.client(), Store: store, Prune: true, Logf: t.Logf}
+	if err := a.Apply(context.Background(), p, ""); err == nil || f.endpoints["ep1"] == nil {
+		t.Errorf("err = %v endpoints = %v", err, f.endpoints)
+	}
+}
+
+func TestApplyReportsWhatRunPodIgnored(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	f.override = map[string]any{"flashboot": "OFF"}
+	if _, err := apply(t, f, parse(t, base), store, false); err == nil || !strings.Contains(err.Error(), "still reports other values for flashboot") {
+		t.Errorf("err = %v", err)
+	}
+	if stateOf(t, store).Deployments["qwen"].EndpointID != "ep1" {
+		t.Error("the endpoint must be recorded all the same")
 	}
 }

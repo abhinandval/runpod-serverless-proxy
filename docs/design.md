@@ -2,8 +2,8 @@
 
 Status: **draft for review.** Based on the measurements in
 [spike-findings.md](spike-findings.md). Built so far: the agent, the engine
-images, the gateway core and the `requests` and `unit_events` records. Not yet:
-the fleet reconciler, and the `fleet` and `cost_samples` tables that go with it.
+images, the gateway core, the `requests` and `unit_events` records and the fleet
+reconciler, which has not deployed a real endpoint yet. Not yet: `cost_samples`.
 
 ## Goal
 
@@ -290,7 +290,8 @@ Tables:
 | `requests` | id, key label, model, unit, worker id, format, streaming, cold start or not, lifecycle timestamps, input/cached/output tokens, HTTP status, how it ended, error |
 | `unit_events` | unit, worker id, from/to state or phase, timestamp (gives cold-start history) |
 | `cost_samples` | unit, period, worker-seconds, price per hour, estimated cost, billed cost once RunPod reports it |
-| `fleet` | unit, endpoint id, applied spec hash, image, version, timestamps |
+| `fleet` | unit, endpoint name and id, applied spec hash, image, version, timestamps |
+| `fleet_secrets` | name, RunPod id and value fingerprint of account secrets we created |
 
 A request is written once, when it ends (`completed`, `failed`, `cancelled` or
 `timed_out`); requests without a valid key are not recorded. The key label is a
@@ -308,15 +309,38 @@ the client did not ask for it.
 
 ## Fleet reconciler
 
-- `gateway fleet plan` shows the diff between config and RunPod; `apply` makes it so.
-- Creates endpoints with inline container config; names are `name_prefix + unit`.
+- `gateway fleet plan` shows how RunPod differs from the config and only reads.
+  `gateway fleet apply` shows the same plan, asks, then makes it so (`-yes` skips
+  the question).
+- One endpoint per unit with a `spec`, named `name_prefix + unit`, with inline
+  container config. A unit with a `url`, or with an `endpoint_id` and no `spec`,
+  is not ours to deploy and is skipped.
+- **Ownership** needs both the name prefix and an id recorded in the `fleet`
+  table. Any other endpoint is never changed, even with a matching name. Setting
+  `endpoint_id` on a unit with a `spec` hands that endpoint over, which is also
+  the way back after losing the database.
+- The row is written before the endpoint is created and completed with its id
+  afterwards, so an interrupted create is found again by name.
 - Mutable changes use `PATCH` (always the full `env` and full `gpu` block).
-  Immutable changes (endpoint type, GPU/CPU family) are reported and refused in
-  Phase 1.
-- Never touches endpoints it does not own; removing a unit from config needs
-  `apply --prune`.
-- Handles the known rejections with clear messages: FlashBoot quota, reserved
-  names, unknown pools.
+  Immutable changes (endpoint type, GPU/CPU family) are reported and refused.
+- An endpoint whose unit left the config is deleted only with `apply --prune`,
+  after the creates and updates.
+- One unit's failure does not stop the others; the command then exits with an
+  error. RunPod's answer is compared with what was asked for.
+- Unknown pools and card types are caught by `plan` from the GPU catalog. The
+  FlashBoot quota and reserved names only show up in `apply`, with an
+  explanation.
+- With `hf_token` set, `apply` stores it as the account secret
+  `<name_prefix>hf-token` and units refer to it. RunPod never returns a secret's
+  value, so a fingerprint in the database tells when it has to be replaced.
+  `--prune` does not delete the secret.
+- Not compared, so changes made by hand there go unnoticed: data centers,
+  volumes, start command, tags.
+- The gateway reads the endpoint ids when it starts; restart it after `apply`
+  created endpoints.
+
+**Open:** after a change to the container settings, workers started before it can
+still answer requests for a while. `apply` says so and does nothing about it.
 
 ## Build order
 

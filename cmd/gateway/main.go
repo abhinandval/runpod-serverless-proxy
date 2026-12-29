@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/config"
+	"github.com/abhinandval/runpod-serverless-proxy/internal/fleet"
 	"github.com/abhinandval/runpod-serverless-proxy/internal/gateway"
 	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
 )
@@ -43,6 +44,13 @@ func main() {
 	}
 	if err := cfg.CheckServing(); err != nil {
 		log.Fatalf("gateway: %v", err)
+	}
+	if path := cfg.Gateway.Database; path != "" {
+		state, err := record.ReadFleet(path)
+		if err != nil {
+			log.Fatalf("gateway: %v", err)
+		}
+		fleet.Resolve(cfg, state)
 	}
 	g, err := gateway.New(cfg, nil)
 	if err != nil {

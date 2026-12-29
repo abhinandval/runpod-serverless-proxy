@@ -35,9 +35,10 @@ type Step struct {
 	Notes      []string
 	Problem    string // why the step is blocked
 
-	want   manage.CreateEndpointRequest
-	patch  manage.UpdateEndpointRequest
-	record bool // our database does not describe the endpoint yet
+	want    manage.CreateEndpointRequest
+	patch   manage.UpdateEndpointRequest
+	version int  // RunPod's configuration version before the change
+	record  bool // our database does not describe the endpoint yet
 }
 
 // SecretStep is the plan for the account secret holding the Hugging Face token.
@@ -187,6 +188,9 @@ func (b *builder) unit(name string, u config.Unit) Step {
 		return block("endpoint %s is of type %s and RunPod cannot change that to %s: remove the unit, apply with --prune, then add it back", live.ID, live.Type, s.want.Type)
 	case live.GPU == nil:
 		return block("endpoint %s runs on CPU and RunPod cannot change that to GPU: remove the unit, apply with --prune, then add it back", live.ID)
+	}
+	if live.Version != nil {
+		s.version = *live.Version
 	}
 	rec := b.state.Deployments[name]
 	s.Changes, s.patch = diff(live, s.want)

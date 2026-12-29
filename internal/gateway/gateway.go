@@ -82,7 +82,7 @@ func New(cfg *config.Config, transport http.RoundTripper) (*Gateway, error) {
 	units := map[string]*unit{}
 	for name, uc := range cfg.Units {
 		if uc.BaseURL() == "" {
-			return nil, fmt.Errorf("unit %s has no endpoint_id or url yet", name)
+			return nil, fmt.Errorf("unit %s has no endpoint yet: run `gateway fleet apply`, or set its endpoint_id", name)
 		}
 		units[name] = &unit{name: name, engine: uc.Engine, baseURL: uc.BaseURL(),
 			coldStart: time.Duration(uc.Timeouts.ColdStart), request: time.Duration(uc.Timeouts.Request)}

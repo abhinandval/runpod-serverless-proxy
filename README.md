@@ -18,8 +18,8 @@ Starter engines: llama.cpp and Strata, each from our own image.
 
 **Phase 1 in progress.** The measurement spike is done and the design is fixed.
 The unit agent, the llama.cpp and Strata engine images and the gateway core,
-including request records (SQLite), exist. The fleet reconciler is not built
-yet, so units are still deployed by hand.
+including request records (SQLite), exist. So does the fleet reconciler, which has
+not deployed a real endpoint yet.
 
 - [spike/README.md](spike/README.md): how to run the spike
 - [docs/design.md](docs/design.md): Phase 1 design
@@ -35,6 +35,24 @@ mise trust && mise install
 ```bash
 mise run test
 ```
+
+## Deploying units
+
+Copy `config.example.yaml` to `config.yaml`, describe the units, then:
+
+```bash
+mise run gateway -- fleet plan
+```
+
+shows what differs on RunPod and changes nothing.
+
+```bash
+mise run gateway -- fleet apply
+```
+
+shows it again, asks, and makes the changes. Endpoints of removed units are
+deleted only with `--prune`. The ids of the endpoints it created are in
+`gateway.database`: keep that file. The gateway finds its endpoints there.
 
 ## Request history
 
@@ -56,7 +74,7 @@ sqlite3 -header -column gateway.db "
 | --- | --- |
 | `cmd/gateway` | The gateway: client API, model routing, cold-start bridge |
 | `internal/gateway` | Request lifecycle, shared wake-up, keep-alives, response relay |
-| `internal/fleet` | Compares the configured units with the RunPod account |
+| `internal/fleet` | `gateway fleet`: compares the configured units with the RunPod account and changes it to match |
 | `internal/record` | Request and unit history in SQLite, written off the request path |
 | `internal/config` | YAML configuration with `${env.NAME}` substitution |
 | `cmd/agent` | Entrypoint of every engine image: downloads the model, starts the engine, reports status, proxies requests |

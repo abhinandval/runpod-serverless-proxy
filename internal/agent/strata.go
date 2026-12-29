@@ -30,6 +30,7 @@ type strata struct {
 	entrypoint string // upstream entrypoint script
 	dataDir    string // Strata's data folder: models/, packs/, mtp/
 	draftDir   string // prepared draft layer baked into the image; may be absent
+	visionDir  string // vision projectors baked into the image; may be absent
 	key        string // Strata's API key for this start
 	environ    func() []string
 	http       *http.Client
@@ -42,7 +43,7 @@ func newStrata(cfg EngineConfig) (*strata, error) {
 	}
 	return &strata{
 		cfg: cfg, entrypoint: "/opt/strata/entrypoint.sh", dataDir: "/data/Strata-data",
-		draftDir: "/opt/strata-draft/mtp", key: hex.EncodeToString(b),
+		draftDir: "/opt/strata-draft/mtp", visionDir: "/opt/strata-vision", key: hex.EncodeToString(b),
 		environ: os.Environ, http: &http.Client{Timeout: 3 * time.Second},
 	}, nil
 }
@@ -70,12 +71,20 @@ func (e *strata) Command(ctx context.Context, paths map[Role][]string) (*exec.Cm
 		"MODEL_PATH="+modelDir,
 	)
 	if p := paths[RoleProjector]; len(p) > 0 {
-		// Setup looks for the projector by name in the data folder's models/.
-		if err := link(p[0], filepath.Join(e.dataDir, "models", filepath.Base(p[0]))); err != nil {
-			return nil, fmt.Errorf("strata projector: %w", err)
+		if err := e.placeProjector(p[0]); err != nil {
+			return nil, err
 		}
 		if !hasEnv(env, "VISION") {
 			env = append(env, "VISION=on")
+		}
+	}
+	baked, err := filepath.Glob(filepath.Join(e.visionDir, "*.gguf"))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range baked { // a downloaded projector of the same name stays
+		if err := e.placeProjector(p); err != nil {
+			return nil, err
 		}
 	}
 	// Setup skips fetching and packing the draft layer when mtp/rt/experts.bin
@@ -93,6 +102,19 @@ func (e *strata) Command(ctx context.Context, paths map[Role][]string) (*exec.Cm
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 30 * time.Second
 	return cmd, nil
+}
+
+// placeProjector puts a vision projector where setup looks for it by name.
+// Setup downloads the file again unless a ".done" mark says it is complete.
+func (e *strata) placeProjector(path string) error {
+	dst := filepath.Join(e.dataDir, "models", filepath.Base(path))
+	if err := link(path, dst); err != nil {
+		return fmt.Errorf("strata projector: %w", err)
+	}
+	if err := os.WriteFile(dst+".done", []byte("placed by the agent"), 0o644); err != nil {
+		return fmt.Errorf("strata projector: %w", err)
+	}
+	return nil
 }
 
 // link makes dst a symlink to src unless dst already exists.

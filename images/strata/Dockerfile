@@ -41,6 +41,24 @@ ADD --checksum=sha256:a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf
 
 FROM ${STRATA_IMAGE}
 
+# The picture reader (vision projector, 0.9 GB), the same file for every Qwen
+# size, at the revision and checksum Strata pins. Not under /data either; the
+# agent links it to where setup looks.
+ADD --checksum=sha256:b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0 \
+    https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve/ed59f92082b1e93c0e96d60a8b11aab089b52f09/mmproj-Qwen3.8-Flash-Next-BF16.gguf \
+    /opt/strata-vision/mmproj-Qwen3.8-Flash-Next-BF16.gguf
+
+# On the CPU, Strata shrinks a picture to 300 tokens instead of the GPU's 1024,
+# which loses small text, and its entrypoint has no setting for it. Use 1024
+# there too, or VISION_TOKENS. The build fails if the line is not as expected.
+RUN set -eu; cd /opt/strata/terminal; \
+    sed -i 's/"cpu": {"max_tokens": 300,/"cpu": {"max_tokens": int(os.environ.get("VISION_TOKENS") or 1024),/' setup.py; \
+    for want in 1024 500; do \
+      got=$(VISION_TOKENS=$([ $want = 1024 ] || echo $want) PYTHONDONTWRITEBYTECODE=1 STRATA_CONTROL_INSTALL=1 STRATA_INSTALL_DIR=/tmp/check \
+        python/bin/python3 -c 'import setup; print(setup.VISION["cpu"]["max_tokens"])' | tail -1); \
+      [ "$got" = "$want" ] || { echo "vision tokens: got $got, want $want"; exit 1; }; \
+    done; rm -rf /tmp/check
+
 # The agent downloads models with the Hugging Face CLI, which needs Python.
 # Strata's bundled interpreter is left alone.
 RUN apt-get update \

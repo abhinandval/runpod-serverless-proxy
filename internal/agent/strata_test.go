@@ -19,6 +19,7 @@ func newTestStrata(t *testing.T, env ...string) (*strata, string) {
 	}
 	e.dataDir = filepath.Join(root, "data", "Strata-data")
 	e.draftDir = filepath.Join(root, "draft", "mtp")
+	e.visionDir = filepath.Join(root, "vision")
 	e.environ = func() []string { return env }
 	return e, root
 }
@@ -73,6 +74,34 @@ func TestStrataCommand(t *testing.T) {
 	// A second start in the same container must not trip over the links.
 	if _, err := e.Command(context.Background(), map[Role][]string{RoleModel: {filepath.Join(shards, "m-00001-of-00002.gguf")}}); err != nil {
 		t.Errorf("second Command: %v", err)
+	}
+}
+
+func TestStrataUsesTheBakedProjector(t *testing.T) {
+	e, root := newTestStrata(t, "VISION=cpu")
+	baked := filepath.Join(e.visionDir, "mmproj-x.gguf")
+	if err := os.MkdirAll(e.visionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baked, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // also on a second start in the same container
+		cmd, err := e.Command(context.Background(), map[Role][]string{RoleModel: {filepath.Join(root, "m", "a.gguf")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := envOf(cmd.Env, "VISION"); got != "cpu" {
+			t.Errorf("VISION = %q", got)
+		}
+	}
+	placed := filepath.Join(e.dataDir, "models", "mmproj-x.gguf")
+	if got, _ := os.Readlink(placed); got != baked {
+		t.Errorf("projector link -> %q, want %q", got, baked)
+	}
+	// Without the mark Strata downloads the file again.
+	if _, err := os.Stat(placed + ".done"); err != nil {
+		t.Error(err)
 	}
 }
 

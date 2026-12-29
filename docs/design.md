@@ -175,7 +175,7 @@ gateway:
 fleet:
   provider: runpod
   management_key: ${env.RUNPOD_MANAGEMENT_KEY}
-  inference_key:  ${env.RUNPOD_INFERENCE_KEY}
+  inference_key:  ${env.RUNPOD_INFERENCE_KEY}  # optional; empty: management_key is used
   hf_token: ${env.HF_TOKEN}                # optional; gated or private models
   name_prefix: "rsp-"                      # ownership: prefix + stored ids (tags are optional)
 

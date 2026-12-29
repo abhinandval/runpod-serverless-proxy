@@ -210,6 +210,9 @@ func (c *Config) validate() error {
 		}
 	}
 	c.Gateway.APIKeys = keys
+	if c.Fleet.InferenceKey == "" { // one key with full access can do both
+		c.Fleet.InferenceKey = c.Fleet.ManagementKey
+	}
 	for name, u := range c.Units {
 		base, ok := baselines[u.Engine]
 		if !ok {
@@ -248,7 +251,7 @@ func (c *Config) CheckServing() error {
 	case len(c.Gateway.APIKeys) == 0:
 		return fmt.Errorf("gateway.api_keys is empty: set at least one key (is the environment variable it refers to set?)")
 	case c.Fleet.InferenceKey == "":
-		return fmt.Errorf("fleet.inference_key is empty (is the environment variable it refers to set?)")
+		return fmt.Errorf("fleet.inference_key is empty, and so is fleet.management_key (is the environment variable it refers to set?)")
 	case len(c.Units) == 0:
 		return fmt.Errorf("no units defined")
 	case len(c.Models) == 0:

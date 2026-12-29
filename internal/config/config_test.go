@@ -101,6 +101,22 @@ func TestServingNeedsMoreThanTheFleetCommands(t *testing.T) {
 	}
 }
 
+func TestOneRunPodKeyIsEnough(t *testing.T) {
+	const fleet = "fleet: {management_key: \"${env.M}\", inference_key: \"${env.I}\"}\n"
+	for want, vars := range map[string]map[string]string{
+		"all-in-one": {"M": "all-in-one"},
+		"narrow":     {"M": "all-in-one", "I": "narrow"},
+	} {
+		c, err := Parse([]byte(fleet), env(vars))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Fleet.InferenceKey != want {
+			t.Errorf("inference key = %q, want %q", c.Fleet.InferenceKey, want)
+		}
+	}
+}
+
 func TestParseRejectsMistakes(t *testing.T) {
 	ok := map[string]string{"GATEWAY_KEY": "k1"}
 	cases := map[string]struct {

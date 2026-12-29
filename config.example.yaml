@@ -9,8 +9,8 @@ gateway:
 
 fleet:
   provider: runpod
-  management_key: ${env.RUNPOD_MANAGEMENT_KEY}   # used by `gateway fleet` only
-  inference_key: ${env.RUNPOD_INFERENCE_KEY}
+  management_key: ${env.RUNPOD_MANAGEMENT_KEY}   # used by `gateway fleet`
+  inference_key: ${env.RUNPOD_INFERENCE_KEY}     # optional; empty: management_key is used
   hf_token: ${env.HF_TOKEN}              # optional; gated or private models
   name_prefix: "rsp-"                    # endpoints are named prefix + unit
 

@@ -3,7 +3,7 @@
 Status: **draft for review.** Based on the measurements in
 [spike-findings.md](spike-findings.md). Built so far: the agent, the engine
 images, the gateway core, the `requests` and `unit_events` records and the fleet
-reconciler, which has not deployed a real endpoint yet. Not yet: `cost_samples`.
+reconciler. Not yet: `cost_samples`.
 
 ## Goal
 
@@ -344,8 +344,10 @@ the client did not ask for it.
 - The gateway reads the endpoint ids when it starts; restart it after `apply`
   created endpoints.
 
-**Open:** after a change to the container settings, workers started before it can
-still answer requests for a while. `apply` says so and does nothing about it.
+**Open:** after a change to the container settings, running workers keep the old
+ones, and so can a standby worker that starts more than a minute later. `apply`
+says so and does nothing about it. RunPod marks such workers `isStale`, which
+`apply` could wait on.
 
 ## Build order
 

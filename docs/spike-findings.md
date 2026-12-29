@@ -346,6 +346,32 @@ percent of each other; one run per cell at 32k. Tokens/s:
 several times served by a standby worker still running the old configuration.
 Do not assume the first worker after a change has the new settings.
 
+### Fleet reconciler on a real account (2026-12-29)
+
+`gateway fleet` deployed one llama.cpp unit (image `sha-46d8def`, RTX A5000,
+FlashBoot off, `max_workers: 2`, `OrbitLabsCo/Qwen3.8-27B-GGUF` as cached model)
+and requests went through a local gateway that took the endpoint id from the
+database.
+
+- `plan` after the create, after a settings change and after removing the cached
+  model each found nothing left to change. `min_cuda: "12.8"` was in place after
+  the GraphQL call that sets the cached model.
+- **Cold stream, cached model:** complete after 222 s, almost all of it waiting
+  for a free A5000 (`THROTTLED`, catalog `HIGH`). Fetch 0.07 s, load 6.7 s.
+- **Cold stream, cached model removed:** complete after 63 s. Download 31.8 s,
+  load 7.4 s.
+- **Automatic MTP works in the published image:** 57 to 58 tokens/s on the code
+  prompt, 308 of 608 drafted tokens accepted.
+- **Old settings outlive a change by more than one worker.** The running worker
+  kept answering, and a standby worker that cold-started about 75 s after the
+  change still had the old environment. The API marked both `isStale`. Once no
+  worker was marked, about three and a half minutes after the change, the next
+  one had the new settings.
+- `apply` without `--prune` left the endpoint of a removed unit alone; with it,
+  the endpoint was deleted.
+- **Not shown:** that `{{ RUNPOD_SECRET_... }}` reaches the worker as the real
+  token. The repository is public, and Hugging Face ignores a bad token there.
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with

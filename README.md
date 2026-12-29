@@ -17,9 +17,8 @@ Starter engines: llama.cpp and Strata, each from our own image.
 ## Status
 
 **Phase 1 in progress.** The measurement spike is done and the design is fixed.
-The unit agent, the llama.cpp and Strata engine images and the gateway core,
-including request records (SQLite), exist. So does the fleet reconciler, which has
-not deployed a real endpoint yet.
+The unit agent, the llama.cpp and Strata engine images, the gateway core with
+request records (SQLite) and the fleet reconciler exist.
 
 - [spike/README.md](spike/README.md): how to run the spike
 - [docs/design.md](docs/design.md): Phase 1 design

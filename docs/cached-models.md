@@ -27,8 +27,8 @@ Measurements are in
 Set `cached: true` on the unit's `model`; `gateway fleet apply` does the rest.
 Only the repository of the main model is cached; projector and draft files from
 other repositories are still downloaded. Choose a repository that holds little
-else (see below). Not checked on RunPod yet: setting it through `apply`, removing
-it again, and private repositories.
+else (see below). Setting and removing it through `apply` works on RunPod. Private
+repositories have not been tried.
 
 ## Why the global volume did not help
 

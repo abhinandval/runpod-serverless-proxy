@@ -220,6 +220,44 @@ Qwen3.8-27B, 32k context).
 - The model needs a context larger than Claude Code's roughly 12k-token prompt:
   the unit ran with `-c 32768 -np 1`.
 
+### Global volume as a model source (2026-12-29)
+
+RunPod's global volumes (beta) are not tied to a data centre and the first
+100 GB per account is free. One was attached to load balancer endpoints running
+our llama.cpp image on RTX A5000 workers, with `mounts.global[].volumeId` in the
+create request. It mounts at `/runpod-volume` through GeeseFS, a FUSE file
+system over object storage. The file is the usual 17.7 GB GGUF; each read used a
+separate copy that this worker had not read before.
+
+| Step (same worker, EU-SE-1) | Seconds | GB/s |
+| --- | --- | --- |
+| `hf download` to local disk | 22.7 | 0.78 |
+| Read from the volume, 32 parallel readers | 64.8 | 0.27 |
+| Read from the volume, 128 parallel readers | 37.2 | 0.47 |
+| llama.cpp ready, model on local disk (just downloaded) | 7.2 | |
+| llama.cpp ready, model read straight from the volume | 672.6 | |
+
+- On the worker that filled the volume (CA-MTL-1), `hf download` took 33.0 s and
+  writing a copy took 110 to 162 s (0.11 to 0.16 GB/s).
+- One run per row. Reading in the data centre that wrote the files was not
+  measured: no A5000 was free there.
+- Not tested: llama.cpp without mmap, more than 128 readers, Strata.
+- With `max_workers: 1` a worker stayed `THROTTLED` for lack of a free GPU and
+  blocked the endpoint; raising it to 3 let RunPod place one elsewhere.
+
+### Streaming fixes on a real unit (2026-12-29)
+
+Local gateway, cold llama.cpp unit on an RTX A5000.
+
+- Cold stream: status after 5.0 s, a keep-alive every 10 s, first output at
+  43.6 s. This replaces the immediate `200` recorded above.
+- A malformed streaming request to a unit not checked for over 15 s: `400` in
+  1.7 s.
+- Long prompt: headers after 1.2 s, then keep-alives until the first output at
+  29.6 s.
+- With `request: 15s`: OpenAI and Anthropic streams ended with an error event,
+  a non-streaming request got `504`, and the unit still answered afterwards.
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with
@@ -245,6 +283,9 @@ Qwen3.8-27B, 32k context).
   project owner; the cold-start delay is accepted. Measured cost: under a minute
   for a 17.7 GB GGUF, about 12 minutes for Strata IQ2_XS, most of which is
   verification and preparation rather than download.
+- **Global volumes do not replace the download.** Hugging Face to local disk was
+  faster than the volume in every test (2026-12-29), so the no-volume decision
+  stands.
 - **Cold starts longer than 300 s are normal for large engines**, so the
   gateway's retry of `400 timed out waiting for worker` is required, not an
   edge case. Each retry must keep the client connection alive.

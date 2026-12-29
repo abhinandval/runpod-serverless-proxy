@@ -56,6 +56,7 @@ sqlite3 -header -column gateway.db "
 | --- | --- |
 | `cmd/gateway` | The gateway: client API, model routing, cold-start bridge |
 | `internal/gateway` | Request lifecycle, shared wake-up, keep-alives, response relay |
+| `internal/fleet` | Compares the configured units with the RunPod account |
 | `internal/record` | Request and unit history in SQLite, written off the request path |
 | `internal/config` | YAML configuration with `${env.NAME}` substitution |
 | `cmd/agent` | Entrypoint of every engine image: downloads the model, starts the engine, reports status, proxies requests |

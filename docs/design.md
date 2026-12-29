@@ -173,13 +173,13 @@ fleet:
 units:
   qwen27-a5000:
     engine: llama.cpp                      # llama.cpp | strata
-    engine_version: "0.1.0"                # tag of our image for that engine
+    engine_version: sha-46d8def            # tag of our image for that engine; "latest" is refused
     model:
       source: huggingface
       repo: unsloth/Qwen3.8-27B-GGUF
       files: ["Qwen3.8-27B-UD-Q4_K_XL.gguf"]
-      projector: {repo: unsloth/Qwen3.8-27B-GGUF, file: "mmproj-F16.gguf"}   # optional
-      draft: {repo: <org/repo>, file: "<mtp head>.gguf", spec_type: draft-mtp}   # optional; not needed when the model has an MTP head
+      projector: {file: "mmproj-F16.gguf"}   # optional; repo defaults to the model's
+      draft: {repo: <org/repo>, file: "<mtp head>.gguf", spec_type: draft-mtp}   # optional; not needed when the model has an MTP head. {spec_type: none} turns it off
     engine_args: {ctx_size: 16384, parallel: 2}
     spec:
       gpu: {pools: [AMPERE_24], exclude_types: ["NVIDIA L4"], count: 1}
@@ -190,8 +190,9 @@ units:
 
   strata-a5000:
     engine: strata
-    engine_version: "0.1.0"
-    model: {family: qwen, size: IQ2_XS}
+    engine_version: sha-46d8def
+    model: {family: qwen, size: IQ2_XS}     # repo and files follow from these for qwen
+    engine_args: {context: 32768}
     spec:
       gpu: {pools: [AMPERE_24], exclude_types: ["NVIDIA L4"], count: 1, min_cuda: "13.0"}
       disk_gb: 200
@@ -206,6 +207,13 @@ models:
     unit: strata-a5000
     aliases: [claude-sonnet, claude-haiku]
 ```
+
+`engine_args` are the engine's own settings. For llama.cpp they are
+`llama-server` flags by long name with underscores (`ctx_size: 16384` becomes
+`--ctx-size 16384`, `mmap: false` becomes `--no-mmap`), and all layers go to the
+GPU unless `n_gpu_layers` says otherwise. For Strata they are its environment
+variables in lower case. Unset fields default to one GPU, FlashBoot off, 0 to 1
+workers and one request per worker; Strata gets `min_cuda: "13.0"`.
 
 Timeout baselines when a unit sets none:
 

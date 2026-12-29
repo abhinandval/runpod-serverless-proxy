@@ -1,11 +1,13 @@
 // Command gateway serves the client API: OpenAI- and Anthropic-style requests
-// in, serverless units out. See docs/design.md.
+// in, serverless units out. `gateway fleet` deploys those units. See
+// docs/design.md.
 package main
 
 import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -19,9 +21,21 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "fleet" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runFleet(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "gateway fleet:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	log.SetFlags(log.Ltime | log.LUTC)
 	path := flag.String("config", "config.yaml", "path to the configuration file")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		log.Fatalf("gateway: unexpected argument %q (flags of `gateway fleet` go after the command)", flag.Arg(0))
+	}
 
 	cfg, err := config.Load(*path)
 	if err != nil {

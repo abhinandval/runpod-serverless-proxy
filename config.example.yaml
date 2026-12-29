@@ -9,16 +9,45 @@ gateway:
 
 fleet:
   provider: runpod
+  management_key: ${env.RUNPOD_MANAGEMENT_KEY}   # used by `gateway fleet` only
   inference_key: ${env.RUNPOD_INFERENCE_KEY}
   hf_token: ${env.HF_TOKEN}              # optional; gated or private models
+  name_prefix: "rsp-"                    # endpoints are named prefix + unit
 
 units:
   qwen27-a5000:
     engine: llama.cpp
-    # Until `fleet apply` exists, deploy the endpoint yourself and put its id here.
-    endpoint_id: "<runpod endpoint id>"
+    engine_version: sha-46d8def          # tag of our image for the engine
+    model:
+      repo: unsloth/Qwen3.8-27B-GGUF
+      files: ["Qwen3.8-27B-UD-Q4_K_XL.gguf"]
+      # projector: {file: "mmproj-F16.gguf"}   # vision
+      # draft: {spec_type: none}               # speculative decoding is on by default
+    engine_args: {ctx_size: 32768, parallel: 1}  # llama-server flags, long names
+    spec:
+      gpu:
+        pools: [AMPERE_24]               # see `mise run probe -- catalog`
+        exclude_types: ["NVIDIA L4", "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb"]
+      disk_gb: 40
+      flashboot: off
+    scaling: {min_workers: 0, max_workers: 1, concurrency_per_worker: 1}
     # timeouts are optional; these are the llama.cpp baselines.
     timeouts: {cold_start: 5m, idle: 60s, request: 5m}
+
+  # strata-a5000:
+  #   engine: strata
+  #   engine_version: sha-46d8def
+  #   model: {family: qwen, size: IQ2_XS}  # repo and files follow from these
+  #   engine_args: {context: 32768}        # Strata's settings, in lower case
+  #   spec:
+  #     gpu: {pools: [AMPERE_24], exclude_types: ["NVIDIA L4"]}
+  #     disk_gb: 200
+  #   scaling: {concurrency_per_worker: 4}
+
+  # An endpoint deployed by hand: its id and no spec. `gateway fleet` skips it.
+  # by-hand:
+  #   engine: llama.cpp
+  #   endpoint_id: "<runpod endpoint id>"
 
 models:
   qwen-27b:

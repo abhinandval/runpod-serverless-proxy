@@ -40,18 +40,88 @@ type Fleet struct {
 
 // Unit is one serverless endpoint running one engine with one model.
 type Unit struct {
-	Engine        string `yaml:"engine"`
+	Engine string `yaml:"engine"`
+	// EngineVersion is the tag of our image for the engine.
 	EngineVersion string `yaml:"engine_version"`
-	// EndpointID is the RunPod endpoint serving this unit. The fleet reconciler
-	// will fill it in; until then it is set by hand.
+	// EndpointID names the RunPod endpoint serving this unit. A unit with a spec
+	// does not need it: `fleet apply` records the endpoint it creates.
 	EndpointID string `yaml:"endpoint_id"`
 	// URL overrides the address derived from EndpointID (local testing).
-	URL        string         `yaml:"url"`
-	Model      map[string]any `yaml:"model"`
+	URL   string    `yaml:"url"`
+	Model UnitModel `yaml:"model"`
+	// EngineArgs are engine settings by long name with underscores, for example
+	// ctx_size for llama.cpp's --ctx-size or context for Strata's CONTEXT.
 	EngineArgs map[string]any `yaml:"engine_args"`
-	Spec       map[string]any `yaml:"spec"`
-	Scaling    map[string]any `yaml:"scaling"`
-	Timeouts   Timeouts       `yaml:"timeouts"`
+	// Spec is the hardware to deploy on. A unit without one is not deployed by
+	// the fleet commands.
+	Spec     *Spec    `yaml:"spec"`
+	Scaling  Scaling  `yaml:"scaling"`
+	Timeouts Timeouts `yaml:"timeouts"`
+}
+
+// UnitModel says which model files a unit downloads.
+type UnitModel struct {
+	Source    string     `yaml:"source"` // huggingface, the default
+	Repo      string     `yaml:"repo"`
+	Files     []string   `yaml:"files"`
+	Projector *ModelFile `yaml:"projector"`
+	Draft     *Draft     `yaml:"draft"`
+	Family    string     `yaml:"family"` // Strata only
+	Size      string     `yaml:"size"`   // Strata only
+}
+
+// ModelFile is one file in a Hugging Face repository.
+type ModelFile struct {
+	Repo string `yaml:"repo"`
+	File string `yaml:"file"`
+}
+
+// Draft configures speculative decoding, which is on by default. SpecType alone
+// picks another type, or "none" to turn it off.
+type Draft struct {
+	Repo     string `yaml:"repo"`
+	File     string `yaml:"file"`
+	SpecType string `yaml:"spec_type"`
+}
+
+// Spec is the hardware a unit runs on.
+type Spec struct {
+	GPU       GPU       `yaml:"gpu"`
+	DiskGB    int       `yaml:"disk_gb"`
+	FlashBoot FlashBoot `yaml:"flashboot"`
+}
+
+// GPU selects serverless GPU pools, minus the excluded card types.
+type GPU struct {
+	Pools        []string `yaml:"pools"`
+	ExcludeTypes []string `yaml:"exclude_types"`
+	Count        int      `yaml:"count"`
+	MinCUDA      string   `yaml:"min_cuda"`
+}
+
+// Scaling bounds a unit's workers. Nil means the default.
+type Scaling struct {
+	MinWorkers           *int `yaml:"min_workers"`
+	MaxWorkers           *int `yaml:"max_workers"`
+	ConcurrencyPerWorker *int `yaml:"concurrency_per_worker"`
+}
+
+// FlashBoot is RunPod's name for the mode, written as on, off or priority.
+type FlashBoot string
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (f *FlashBoot) UnmarshalYAML(n *yaml.Node) error {
+	switch strings.ToLower(n.Value) {
+	case "on", "true":
+		*f = "FLASHBOOT"
+	case "off", "false":
+		*f = "OFF"
+	case "priority":
+		*f = "PRIORITY_FLASHBOOT"
+	default:
+		return fmt.Errorf("line %d: flashboot is %q, want on, off or priority", n.Line, n.Value)
+	}
+	return nil
 }
 
 // Timeouts bound how long a request may wait and run. Zero means "use the
@@ -138,12 +208,6 @@ func (c *Config) validate() error {
 		}
 	}
 	c.Gateway.APIKeys = keys
-	if len(keys) == 0 {
-		return fmt.Errorf("gateway.api_keys is empty: set at least one key (is the environment variable it refers to set?)")
-	}
-	if len(c.Units) == 0 {
-		return fmt.Errorf("no units defined")
-	}
 	for name, u := range c.Units {
 		base, ok := baselines[u.Engine]
 		if !ok {
@@ -172,7 +236,20 @@ func (c *Config) validate() error {
 			seen[n] = name
 		}
 	}
-	if len(c.Models) == 0 {
+	return nil
+}
+
+// CheckServing reports what is missing to serve clients. The fleet commands
+// need none of it, so Parse does not insist.
+func (c *Config) CheckServing() error {
+	switch {
+	case len(c.Gateway.APIKeys) == 0:
+		return fmt.Errorf("gateway.api_keys is empty: set at least one key (is the environment variable it refers to set?)")
+	case c.Fleet.InferenceKey == "":
+		return fmt.Errorf("fleet.inference_key is empty (is the environment variable it refers to set?)")
+	case len(c.Units) == 0:
+		return fmt.Errorf("no units defined")
+	case len(c.Models) == 0:
 		return fmt.Errorf("no models defined")
 	}
 	return nil

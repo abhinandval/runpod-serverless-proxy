@@ -27,8 +27,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("gateway: %v", err)
 	}
-	if cfg.Fleet.InferenceKey == "" {
-		log.Fatal("gateway: fleet.inference_key is empty (is the environment variable it refers to set?)")
+	if err := cfg.CheckServing(); err != nil {
+		log.Fatalf("gateway: %v", err)
 	}
 	g, err := gateway.New(cfg, nil)
 	if err != nil {

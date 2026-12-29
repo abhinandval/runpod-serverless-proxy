@@ -10,10 +10,13 @@ mise trust && mise install
 ```
 
 ```bash
-cp .env.example .env
+mkdir -p -m 700 ~/.secrets ~/.secrets/.runpod-proxy
+cp -n .env.example ~/.secrets/.runpod-proxy/.env
+chmod 600 ~/.secrets/.runpod-proxy/.env
 ```
 
-mise loads `.env` automatically inside the repo. The project is polyglot by
+mise loads that file automatically inside the repo, so every git worktree shares
+the same keys. A `.env` in the checkout is optional and overrides it. The project is polyglot by
 design: when a new runtime is needed (for example Python for a worker shim),
 add it to `[tools]` in `mise.toml` in the same commit that first uses it.
 
@@ -92,7 +95,7 @@ adds a feature, reformats three files and bumps a dependency.
 
 ## Secrets and billable resources
 
-- Keys live in `.env` or your shell, never in code, commits, issues or chat.
+- Keys live in `~/.secrets/.runpod-proxy/.env`, a local `.env` or your shell, never in code, commits, issues or chat.
 - Use scoped RunPod keys: a management key for fleet changes and a narrower key
   for inference.
 - `probe up` creates billable endpoints and `probe down` deletes them. The tool

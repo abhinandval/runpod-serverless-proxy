@@ -5,8 +5,9 @@
 go = "1.26"
 
 [env]
-# Local secrets (git-ignored). See .env.example.
-_.file = ".env"
+# Local secrets, shared by every checkout and worktree. A git-ignored .env in the
+# checkout overrides them. Missing files are skipped. See .env.example.
+_.file = ["~/.secrets/.runpod-proxy/.env", ".env"]
 
 [tasks.build]
 description = "Compile every package"

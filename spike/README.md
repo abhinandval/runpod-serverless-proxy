@@ -18,7 +18,8 @@ contradicts. This spike measures them on real endpoints. Results go into
 
 1. Create two scoped API keys in the RunPod console: one with serverless write
    access (management) and a narrower one for requests (inference).
-2. Put them in `.env` (copy `.env.example`). They never go into git or chat.
+2. Put them in `~/.secrets/.runpod-proxy/.env` (copy `.env.example`). They never
+   go into git or chat.
 3. Pick a GPU pool:
 
 ```bash

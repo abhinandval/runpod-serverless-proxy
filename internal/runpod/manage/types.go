@@ -197,3 +197,9 @@ type pagination struct {
 	NextCursor  *string `json:"nextCursor"`
 	HasNextPage bool    `json:"hasNextPage"`
 }
+
+// Balance is the account's balance in US dollars.
+type Balance struct {
+	Amount float64 `json:"balanceAmount"`
+	Mode   string  `json:"billingMode"` // PREPAID, ...
+}

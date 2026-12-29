@@ -149,6 +149,22 @@ func TestUpdateSendsTheWholeGPUBlock(t *testing.T) {
 	}
 }
 
+func TestBalance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v2/billing/balance" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		w.Write([]byte(`{"balanceAmount":12.5,"billingMode":"PREPAID"}`))
+	}))
+	defer srv.Close()
+	c := New("k")
+	c.BaseURL = srv.URL
+	b, err := c.Balance(context.Background())
+	if err != nil || b.Amount != 12.5 || b.Mode != "PREPAID" {
+		t.Errorf("balance = %+v, %v", b, err)
+	}
+}
+
 func TestSecrets(t *testing.T) {
 	var seen []string
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

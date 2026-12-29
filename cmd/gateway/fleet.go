@@ -82,6 +82,7 @@ func fleetPlan(ctx context.Context, cfg *config.Config, mc *manage.Client) error
 		return err
 	}
 	p.Print(os.Stdout, false)
+	printBalance(ctx, mc)
 	return blocked(p)
 }
 
@@ -103,6 +104,7 @@ func fleetApply(ctx context.Context, cfg *config.Config, mc *manage.Client, prun
 		return err
 	}
 	p.Print(os.Stdout, prune)
+	printBalance(ctx, mc)
 	if p.Pending(prune) && !yes {
 		fmt.Print("\nMake these changes? [y/N] ")
 		if !confirmed(ctx, os.Stdin) {
@@ -122,6 +124,17 @@ func fleetApply(ctx context.Context, cfg *config.Config, mc *manage.Client, prun
 		}
 	}
 	return blocked(p)
+}
+
+// printBalance shows what is left on the account. A key without access to
+// billing is no reason to stop.
+func printBalance(ctx context.Context, mc *manage.Client) {
+	b, err := mc.Balance(ctx)
+	if err != nil {
+		fmt.Printf("account balance: unknown (%v)\n", err)
+		return
+	}
+	fmt.Printf("account balance: $%.2f (%s)\n", b.Amount, strings.ToLower(b.Mode))
 }
 
 func blocked(p *fleet.Plan) error {

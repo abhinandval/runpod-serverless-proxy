@@ -310,3 +310,12 @@ func (c *Client) UpdateSecret(ctx context.Context, id, value string) error {
 	body := map[string]string{"value": value}
 	return c.do(ctx, http.MethodPatch, "/v2/account/secrets/"+url.PathEscape(id), nil, body, nil)
 }
+
+// Balance returns what is left on the account.
+func (c *Client) Balance(ctx context.Context) (*Balance, error) {
+	var b Balance
+	if err := c.do(ctx, http.MethodGet, "/v2/billing/balance", nil, nil, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}

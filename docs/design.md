@@ -352,6 +352,8 @@ the client did not ask for it.
   compared: a newer one is picked up only by removing and setting the field.
 - Not compared, so changes made by hand there go unnoticed: data centers,
   volumes, start command, tags.
+- `plan` and `apply` end with the account balance, or say why it is unknown (a
+  key may lack access to billing).
 - The gateway reads the endpoint ids when it starts; restart it after `apply`
   created endpoints.
 
@@ -390,4 +392,3 @@ instance or asynchronous jobs are needed.
 - FlashBoot through `apply` has not been tried.
 - Skipping Strata's SHA-256 pass for the Unsloth files, which it pins by hash.
 - The 5.5 minute request cap on long generations.
-- Account balance: the API has a balance schema that has not been called yet.

@@ -292,6 +292,11 @@ func strataEnv(u config.Unit, env map[string]string) (repo string, err error) {
 		return "", err
 	}
 	settings := map[string]string{}
+	if m.Family == "qwen" {
+		// Read pictures on the CPU: on a 24 GB card Strata would keep about
+		// 1.4 GB of GPU memory for it, which the model and context can use.
+		settings["VISION"] = "cpu"
+	}
 	for _, k := range sortedKeys(u.EngineArgs) {
 		name := strings.ToUpper(k)
 		_, taken := env[name]

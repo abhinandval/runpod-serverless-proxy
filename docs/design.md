@@ -110,10 +110,19 @@ Strata, from reading its `setup.py` and `docker/entrypoint.sh` at v0.2.7:
   its SHA-256 pass (measured: 8 s of checking instead of about 2.5 min). The
   Unsloth files Strata pins by hash are still hashed when given this way,
   unless a `<shard>.done` mark with the pinned hash sits next to the file.
-- **Projector:** an ordinary file (0.9 GB) in
-  `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`; setup looks for it by name in
-  the data folder's `models/`, so the agent links it there and sets
-  `VISION=on` unless the unit set `VISION` itself.
+- **Projector (picture reader):** a 0.9 GB file in
+  `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`, the same for every Qwen size.
+  Strata fetched it at every start, so it is **baked into our image**
+  (`/opt/strata-vision`). The agent links it into the data folder's `models/`
+  with the `.done` mark without which setup downloads it again. A unit can still
+  name a `projector` of its own.
+- **Pictures are read on the CPU** (`VISION=cpu`, set by `fleet` for Qwen). By
+  itself Strata uses the GPU from 24 GB up and keeps about 1.4 GB of its memory
+  for that. The price is time: Strata's docs say about 3 s for 300 tokens on 8
+  cores, more in proportion. `engine_args: {vision: gpu}` switches back. On the
+  CPU Strata would also cut a picture to 300 tokens; our image keeps the GPU's
+  limit of 1024, or `vision_tokens`. For llama.cpp the same choice is
+  `engine_args: {mmproj_offload: false}`. Not measured on RunPod yet.
 - **Settings:** Strata is configured through environment variables (`MODEL`,
   `FAMILY`, `CONTEXT`, `PARALLEL`, `VISION` ...). The unit sets them directly;
   the agent only adds `PORT`, `MODEL_PATH` and `API_KEY`.

@@ -40,6 +40,7 @@ units:
   #   engine_version: sha-46d8def
   #   model: {family: qwen, size: IQ2_XS}  # repo and files follow from these
   #   engine_args: {context: 32768}        # Strata's settings, in lower case
+  #   # Pictures are read on the CPU to leave GPU memory free; vision: gpu is faster.
   #   spec:
   #     gpu: {pools: [AMPERE_24], exclude_types: ["NVIDIA L4"]}
   #     disk_gb: 200

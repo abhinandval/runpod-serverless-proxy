@@ -391,7 +391,7 @@ Image `sha-13e40a4`, IQ2_XS from `baibairui/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS`
 - `apply -wait` after changing `context`: 4 of 5 workers were marked at once, none
   after 82 s, and the next worker had the new context size.
 - Strata fetched its 0.9 GB vision projector itself at the start that was
-  checked. `vision: off` should avoid that; not tried.
+  checked, before the file was baked into our image.
 
 ## Decisions
 

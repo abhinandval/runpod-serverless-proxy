@@ -257,6 +257,16 @@ func TestDesiredEndpoint(t *testing.T) {
 	}
 }
 
+func TestStrataReadsPicturesOnTheCPU(t *testing.T) {
+	for args, want := range map[string]string{"{}": "cpu", "{vision: gpu}": "gpu", "{vision: false}": "off"} {
+		c := parse(t, `units: {s: {engine: strata, engine_version: v1, model: {family: qwen, size: IQ2_XS}, engine_args: `+args+`,
+			spec: {gpu: {pools: [AMPERE_24]}, disk_gb: 200}}}`)
+		if s, err := desired("s", c.Units["s"], "rsp-", ""); err != nil || s.Env["VISION"] != want {
+			t.Errorf("%s: VISION = %q, %v, want %q", args, s.Env["VISION"], err, want)
+		}
+	}
+}
+
 func TestPlanCreatesThenSettles(t *testing.T) {
 	f, c := newFake(t), parse(t, base)
 	p, out := build(t, f, c, record.FleetState{})

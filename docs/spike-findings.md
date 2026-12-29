@@ -380,5 +380,8 @@ Do not assume the first worker after a change has the new settings.
 - **Every engine image carries a small shim** (as prototyped for Strata) that
   serves `/ping` from real readiness and handles engine-specific auth, so the
   gateway talks to all engines the same way.
+- **Speculative decoding is the standard in every engine.** Decided by the
+  project owner (2026-12-29) after the llama.cpp result above. Units opt out,
+  not in; new engines must support it or say why not.
 - **FlashBoot is a per-plan quota**, so the fleet config needs it per unit and
   the reconciler must report the limit clearly.

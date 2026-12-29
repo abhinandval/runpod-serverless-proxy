@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,7 +30,9 @@ type EngineConfig struct {
 	Port      int      // private port the engine listens on (loopback only)
 	ModelName string   // name the engine serves the model under
 	ExtraArgs []string // engine-specific flags rendered by the gateway
-	SpecType  string   // speculative decoding type when a draft file is given
+	// SpecType is the speculative decoding type. Empty means the engine's
+	// default, which is to use it whenever the model allows; "none" is off.
+	SpecType string
 }
 
 // NewEngine returns the engine with the given name.
@@ -67,14 +71,47 @@ func (e *llamaCpp) Command(ctx context.Context, paths map[Role][]string) (*exec.
 	if p := paths[RoleProjector]; len(p) > 0 {
 		args = append(args, "--mmproj", p[0])
 	}
-	if d := paths[RoleDraft]; len(d) > 0 {
-		args = append(args, "--spec-draft-model", d[0])
-		if e.cfg.SpecType != "" {
-			args = append(args, "--spec-type", e.cfg.SpecType)
-		}
+	draft := paths[RoleDraft]
+	if len(draft) > 0 {
+		args = append(args, "--spec-draft-model", draft[0])
+	}
+	if t := e.specType(models, draft); t != "" {
+		args = append(args, "--spec-type", t)
 	}
 	args = append(args, e.cfg.ExtraArgs...)
 	return exec.CommandContext(ctx, e.bin, args...), nil
+}
+
+// specType picks the speculative decoding type, or "" to pass no flag.
+// Speculative decoding is on by default, but llama-server refuses to load a
+// model when asked for an MTP head it does not have, so look for one first.
+func (e *llamaCpp) specType(models, draft []string) string {
+	if e.cfg.SpecType != "" {
+		return e.cfg.SpecType
+	}
+	if len(draft) > 0 || hasFlag(e.cfg.ExtraArgs, "--spec-type") {
+		return "" // llama-server detects a draft file's type; explicit flags win
+	}
+	found, err := hasMTPHead(models)
+	switch {
+	case err != nil:
+		log.Printf("agent: speculative decoding off: %v", err)
+	case !found:
+		log.Printf("agent: speculative decoding off: the model has no MTP head and no draft file is configured")
+	default:
+		log.Printf("agent: speculative decoding on, using the model's MTP head")
+		return "draft-mtp"
+	}
+	return ""
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 // Ready polls llama-server's /health, which answers 503 while the model loads.

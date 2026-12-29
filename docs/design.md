@@ -91,10 +91,17 @@ places it where the engine looks:
 | --- | --- | --- | --- |
 | `model` | main weights, one file or several shards | `-m <path>` | folder passed as `MODEL_PATH` (`/models/<repo>/`) |
 | `projector` | vision projector (mmproj) | `--mmproj <path>` | `/data/Strata-data/models/mmproj-Qwen3.8-Flash-Next-BF16.gguf`, with `VISION=on` |
-| `draft` | MTP head or draft model for speculative decoding | `--spec-draft-model <path>` plus `--spec-type` (for example `draft-mtp`) | `/data/Strata-data/mtp/` (see below) |
+| `draft` | MTP head or draft model for speculative decoding | `--spec-draft-model <path>`; llama.cpp detects the type | `/data/Strata-data/mtp/` (see below) |
 
 For llama.cpp all three are ordinary Hugging Face files, so `hf download` and a
 flag cover every case. Its `-hf` auto-download is not used.
+
+**Speculative decoding is on by default in every engine.** Strata uses the draft
+layer in its image. For llama.cpp the agent checks the model's GGUF header for a
+built-in MTP head and, if there is one, passes `--spec-type draft-mtp`; asking
+for it on a model without a head would stop the model loading. A `draft` file is
+needed only for a model without a head. `AGENT_SPEC_TYPE` picks another type, or
+`none` to turn it off, for example when GPU memory is tight.
 
 Strata, from reading its `setup.py` and `docker/entrypoint.sh` at v0.2.7:
 
@@ -172,7 +179,7 @@ units:
       repo: unsloth/Qwen3.8-27B-GGUF
       files: ["Qwen3.8-27B-UD-Q4_K_XL.gguf"]
       projector: {repo: unsloth/Qwen3.8-27B-GGUF, file: "mmproj-F16.gguf"}   # optional
-      draft: {repo: <org/repo>, file: "<mtp head>.gguf", spec_type: draft-mtp}   # optional
+      draft: {repo: <org/repo>, file: "<mtp head>.gguf", spec_type: draft-mtp}   # optional; not needed when the model has an MTP head
     engine_args: {ctx_size: 16384, parallel: 2}
     spec:
       gpu: {pools: [AMPERE_24], exclude_types: ["NVIDIA L4"], count: 1}

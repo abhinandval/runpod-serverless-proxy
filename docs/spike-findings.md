@@ -372,6 +372,27 @@ database.
 - **Not shown:** that `{{ RUNPOD_SECRET_... }}` reaches the worker as the real
   token. The repository is public, and Hugging Face ignores a bad token there.
 
+### Strata through the fleet reconciler, cached (2026-12-29)
+
+Image `sha-13e40a4`, IQ2_XS from `baibairui/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS`
+(68 GB) as cached model, RTX A5000, FlashBoot off, one run each.
+
+| Start | First request to first agent answer | Agent start to ready |
+| --- | --- | --- |
+| First, right after setting the cached model | 19 min 47 s | 51 s |
+| Second, another worker in the same data center | 20 s | about 50 s |
+
+- Both files came from the cache (0.1 s) in the first start; container start to
+  ready was 103 s without it.
+- The first start's wait is RunPod copying the model plus the wait for a GPU,
+  which could not be told apart. Strata's default `cold_start` of 20 min would
+  not have been enough; the test used 25 min.
+- About 103 tokens/s on the code prompt, draft layer active.
+- `apply -wait` after changing `context`: 4 of 5 workers were marked at once, none
+  after 82 s, and the next worker had the new context size.
+- Strata fetched its 0.9 GB vision projector itself at the start that was
+  checked. `vision: off` should avoid that; not tried.
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with

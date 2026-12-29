@@ -1,7 +1,6 @@
 # Cached models: findings and plan
 
-Status: **tested with llama.cpp, works on a load balancer endpoint** (2026-12-29).
-Not tested with Strata. Follows the global volume test in
+Status: **works on a load balancer endpoint with llama.cpp and Strata** (2026-12-29). Follows the global volume test in
 [spike-findings.md](spike-findings.md#global-volume-as-a-model-source-2026-12-29).
 
 ## Result
@@ -26,7 +25,9 @@ Measurements are in
 
 Set `cached: true` on the unit's `model`; `gateway fleet apply` does the rest.
 Only the repository of the main model is cached; projector and draft files from
-other repositories are still downloaded. Choose a repository that holds little
+other repositories are still downloaded. The first start after setting it waits
+for RunPod to copy the repository: with 68 GB it took 20 minutes, so raise
+`timeouts.cold_start` or send a first request ahead of time. Choose a repository that holds little
 else (see below). Setting and removing it through `apply` works on RunPod. Private
 repositories have not been tried.
 
@@ -93,8 +94,8 @@ The search was not exhaustive: two of the name searches had more result pages.
 ## Plan
 
 1. **Test cached models on a load balancer endpoint.** Done, see Result.
-2. The field is in the management client and the fleet config. **Next:** repeat
-   with Strata, and create the private repositories after checking each model's
+2. The field is in the management client and the fleet config. Strata
+   works too. **Next:** create the private repositories after checking each model's
    licence. For Qwen3.8-27B one GGUF is enough: it already contains the MTP head.
 3. **Smaller llama.cpp image.** One CUDA libraries layer is 2.06 GB of the 2.64 GB
    compressed image. Check which libraries `llama-server` loads and drop the rest.

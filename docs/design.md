@@ -224,16 +224,20 @@ received -> waking -> waiting_for_unit -> streaming -> completed
 3. Otherwise mark it `waking` and poll `/agent/status` through the load
    balancer (the first poll wakes a worker). Requests for the same unit share
    one wake-up.
-4. While waiting:
-   - **streaming request:** reply `200` immediately and send a keep-alive every
-     10 s (`: keep-alive` for OpenAI, a `ping` event for Anthropic);
+4. While waiting, for the unit or for the engine's first byte:
+   - **streaming request:** hold the status back for 5 s, so an error that comes
+     quickly keeps its real HTTP status; then reply `200` and send a keep-alive
+     every 10 s (`: keep-alive` for OpenAI, a `ping` event for Anthropic);
    - **non-streaming request:** hold the connection silently.
 5. When the agent reports `ready`, forward the request with `model` rewritten to
    the engine's name, and relay the response unbuffered.
 6. If `cold_start` expires or the agent reports `failed`:
    - non-streaming: `503` with `Retry-After` and the request id;
-   - streaming (200 already sent): an error event in the stream's own format.
-7. A client disconnect cancels the upstream request.
+   - streaming, once the 200 is sent: an error event in the stream's own format.
+7. If the unit's response breaks off or reaches the `request` limit, a stream
+   ends with an error event; a non-streaming connection is dropped, so the
+   client cannot mistake a partial body for a complete one.
+8. A client disconnect cancels the upstream request.
 
 Retries happen only before the first upstream byte reaches the client.
 

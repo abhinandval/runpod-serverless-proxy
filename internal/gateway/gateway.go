@@ -28,6 +28,7 @@ type Gateway struct {
 	// Tunables; the defaults suit production and tests shorten them.
 	ReadyTTL       time.Duration // how long a unit seen ready is trusted without re-checking
 	PollEvery      time.Duration // delay between agent status polls during a cold start
+	CommitAfter    time.Duration // how long a streaming client's 200 is held back, so quick errors keep their status
 	KeepAliveEvery time.Duration // delay between keep-alives sent to a waiting streaming client
 
 	apiKeys      []string
@@ -42,7 +43,7 @@ type Gateway struct {
 // means the default transport.
 func New(cfg *config.Config, transport http.RoundTripper) (*Gateway, error) {
 	g := &Gateway{
-		ReadyTTL: 15 * time.Second, PollEvery: 2 * time.Second, KeepAliveEvery: 10 * time.Second,
+		ReadyTTL: 15 * time.Second, PollEvery: 2 * time.Second, CommitAfter: 5 * time.Second, KeepAliveEvery: 10 * time.Second,
 		apiKeys: cfg.Gateway.APIKeys, inferenceKey: cfg.Fleet.InferenceKey,
 		client: &http.Client{Transport: transport}, // no overall timeout: streams run long
 		models: map[string]*unit{}, now: time.Now,
@@ -146,15 +147,19 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 	}
 
 	ctx := r.Context()
-	out := &relay{w: w, api: api, stream: stream}
+	out := &relay{w: w, ctx: ctx, api: api, stream: stream}
+	// Covers waking the unit and the engine's own silence while it reads the
+	// prompt; the relay ends it at the engine's first byte.
+	out.keepAlive(g.CommitAfter, g.KeepAliveEvery)
+	defer out.stop()
 
 	// Fast path: the unit was ready a moment ago, so send the request straight
-	// away. If the unit turns out to have gone cold, nothing has been written
-	// to the client yet and the request falls through to the waiting path.
+	// away. If the unit turns out to have gone cold, the client has seen at
+	// most keep-alives and the request falls through to the waiting path.
 	if g.knownReady(u) {
 		resp, err := g.forward(ctx, u, r, fields)
 		if err == nil && !unitGone(resp) {
-			out.copy(resp)
+			out.copy(resp, g.KeepAliveEvery)
 			return
 		}
 		if err == nil {
@@ -165,16 +170,12 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 		u.markNotReady()
 	}
 
-	// Waiting path: wake the unit, keeping a streaming client's connection alive.
-	stop := out.keepAlive(ctx, g.KeepAliveEvery)
-	err = g.ensureReady(ctx, u)
-	stop()
-	if err != nil {
+	// Waiting path: wake the unit first.
+	if err := g.ensureReady(ctx, u); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		w.Header().Set("Retry-After", "30")
-		out.fail(http.StatusServiceUnavailable, "overloaded_error", err.Error())
+		out.fail(http.StatusServiceUnavailable, "overloaded_error", err.Error(), 30)
 		return
 	}
 	resp, err := g.forward(ctx, u, r, fields)
@@ -183,17 +184,16 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 			return
 		}
 		u.markNotReady()
-		out.fail(http.StatusBadGateway, "api_error", "the unit did not answer: "+err.Error())
+		out.fail(http.StatusBadGateway, "api_error", "the unit did not answer: "+err.Error(), 0)
 		return
 	}
 	if unitGone(resp) {
 		resp.Body.Close()
 		u.markNotReady()
-		w.Header().Set("Retry-After", "10")
-		out.fail(http.StatusServiceUnavailable, "overloaded_error", "the unit stopped being ready; retry")
+		out.fail(http.StatusServiceUnavailable, "overloaded_error", "the unit stopped being ready; retry", 10)
 		return
 	}
-	out.copy(resp)
+	out.copy(resp, g.KeepAliveEvery)
 }
 
 // hopHeaders are not forwarded in either direction. Credentials are dropped

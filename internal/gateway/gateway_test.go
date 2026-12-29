@@ -39,7 +39,8 @@ type fakeUnit struct {
 	polls    int
 	requests []map[string]any // decoded bodies of forwarded requests
 	auth     []string
-	goCold   int // the next N forwarded requests are answered "not ready"
+	goCold   int                                // the next N forwarded requests are answered "not ready"
+	answer   func(*http.Request) *http.Response // replaces the engine's answer when set
 }
 
 func (f *fakeUnit) phase() agent.Phase {
@@ -79,6 +80,9 @@ func (f *fakeUnit) RoundTrip(r *http.Request) (*http.Response, error) {
 	json.NewDecoder(r.Body).Decode(&body)
 	f.requests = append(f.requests, body)
 	f.auth = append(f.auth, r.Header.Get("Authorization")+"|"+r.Header.Get("X-Api-Key"))
+	if f.answer != nil {
+		return f.answer(r), nil
+	}
 	if body["stream"] == true {
 		if strings.HasPrefix(r.URL.Path, "/v1/messages") {
 			return reply(200, "text/event-stream", "event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n")
@@ -99,6 +103,7 @@ func newTestGateway(t *testing.T, f *fakeUnit) *Gateway {
 		t.Fatal(err)
 	}
 	g.PollEvery, g.KeepAliveEvery, g.ReadyTTL = 15*time.Millisecond, 4*time.Millisecond, time.Minute
+	g.CommitAfter = 4 * time.Millisecond
 	return g
 }
 
@@ -188,10 +193,115 @@ func TestFailedUnit(t *testing.T) {
 	if rec.Code != 503 || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "exited while loading") {
 		t.Errorf("non-streaming: %d %s", rec.Code, rec.Body)
 	}
-	// A streaming client already has its 200, so the error arrives in the stream.
+	// A streaming client that has waited already has its 200, so the error
+	// arrives in the stream.
+	g = newTestGateway(t, &fakeUnit{phases: []agent.Phase{agent.PhaseLoading, agent.PhaseLoading, agent.PhaseFailed}})
 	out := do(g, "POST", "/v1/messages", "gw-key", `{"model":"qwen","stream":true}`)
 	if out.Code != 200 || !strings.Contains(out.Body.String(), "event: error") || !strings.Contains(out.Body.String(), "exited while loading") {
 		t.Errorf("streaming: %d %s", out.Code, out.Body)
+	}
+}
+
+// scriptedBody yields each chunk after a delay, then err.
+type scriptedBody struct {
+	delay  time.Duration
+	chunks []string
+	err    error
+}
+
+func (b *scriptedBody) Read(p []byte) (int, error) {
+	time.Sleep(b.delay)
+	if len(b.chunks) == 0 {
+		return 0, b.err
+	}
+	n := copy(p, b.chunks[0])
+	b.chunks = b.chunks[1:]
+	return n, nil
+}
+
+func (b *scriptedBody) Close() error { return nil }
+
+func answer(code int, ctype string, body io.ReadCloser) *http.Response {
+	return &http.Response{StatusCode: code, Status: http.StatusText(code), Header: http.Header{"Content-Type": {ctype}}, Body: body}
+}
+
+func TestQuickEngineErrorKeepsItsStatusOnAStream(t *testing.T) {
+	f := &fakeUnit{answer: func(*http.Request) *http.Response {
+		return answer(400, "application/json", io.NopCloser(strings.NewReader(`{"error":"prompt too long"}`)))
+	}}
+	g := newTestGateway(t, f)
+	g.CommitAfter = time.Minute
+	// The unit is up, but the gateway has not checked yet and must poll first.
+	rec := do(g, "POST", "/v1/chat/completions", "gw-key", `{"model":"qwen","stream":true}`)
+	if rec.Code != 400 || rec.Body.String() != `{"error":"prompt too long"}` || rec.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("got %d %q headers %v", rec.Code, rec.Body, rec.Header())
+	}
+}
+
+func TestQuickUnitFailureKeepsItsStatusOnAStream(t *testing.T) {
+	g := newTestGateway(t, &fakeUnit{phases: []agent.Phase{agent.PhaseFailed}})
+	g.CommitAfter = time.Minute
+	rec := do(g, "POST", "/v1/messages", "gw-key", `{"model":"qwen","stream":true}`)
+	if rec.Code != 503 || rec.Header().Get("Retry-After") != "30" {
+		t.Errorf("got %d %q headers %v", rec.Code, rec.Body, rec.Header())
+	}
+}
+
+func TestKeepAlivesLastUntilTheEnginesFirstByte(t *testing.T) {
+	slowHeaders := func(*http.Request) *http.Response {
+		time.Sleep(60 * time.Millisecond)
+		return answer(200, "text/event-stream", io.NopCloser(strings.NewReader("data: hello\n\n")))
+	}
+	slowBody := func(*http.Request) *http.Response {
+		return answer(200, "text/event-stream", &scriptedBody{delay: 60 * time.Millisecond, chunks: []string{"data: hello\n\n"}, err: io.EOF})
+	}
+	for name, a := range map[string]func(*http.Request) *http.Response{"slow headers": slowHeaders, "slow body": slowBody} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestGateway(t, &fakeUnit{answer: a})
+			g.models["qwen"].readyAt = time.Now() // warm, so all the silence is the engine's
+			out := do(g, "POST", "/v1/chat/completions", "gw-key", `{"model":"qwen","stream":true}`).Body.String()
+			ka, data := strings.Index(out, ": keep-alive"), strings.Index(out, "data: hello")
+			if ka < 0 || data < ka || strings.Contains(out[data:], "keep-alive") {
+				t.Errorf("want keep-alives only before the engine's data, got %q", out)
+			}
+		})
+	}
+}
+
+func TestCutOffStreamEndsWithAnError(t *testing.T) {
+	for _, tc := range []struct {
+		path, want string
+		err        error
+	}{
+		{"/v1/chat/completions", `data: {"error":`, io.ErrUnexpectedEOF},
+		{"/v1/messages", "event: error", io.ErrUnexpectedEOF},
+		{"/v1/messages", "time limit", context.DeadlineExceeded},
+	} {
+		g := newTestGateway(t, &fakeUnit{answer: func(*http.Request) *http.Response {
+			return answer(200, "text/event-stream", &scriptedBody{chunks: []string{"data: part"}, err: tc.err})
+		}})
+		out := do(g, "POST", tc.path, "gw-key", `{"model":"qwen","stream":true}`).Body.String()
+		if !strings.Contains(out, "data: part\n\n") || !strings.Contains(out, tc.want) {
+			t.Errorf("%s after %v: got %q", tc.path, tc.err, out)
+		}
+	}
+}
+
+func TestCutOffNonStreamingResponseIsNotReportedAsComplete(t *testing.T) {
+	g := newTestGateway(t, &fakeUnit{answer: func(*http.Request) *http.Response {
+		return answer(200, "application/json", &scriptedBody{chunks: []string{`{"ok":`}, err: io.ErrUnexpectedEOF})
+	}})
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
+	req.Header.Set("Authorization", "Bearer gw-key")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		return // the connection dropped before the headers arrived
+	}
+	defer resp.Body.Close()
+	if raw, err := io.ReadAll(resp.Body); err == nil {
+		t.Errorf("the client read %q as a complete response", raw)
 	}
 }
 

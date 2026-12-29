@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +45,7 @@ type Downloader interface {
 // which measured about twice as fast as aria2c on RunPod workers.
 type HFDownloader struct {
 	Root     string // files land in Root/<repo>/<file>
+	CacheDir string // Hugging Face cache to look in before downloading; empty means none
 	Token    string // optional; needed for gated or private repositories
 	Endpoint string // defaults to https://huggingface.co
 	Bin      string // defaults to "hf"
@@ -110,8 +112,42 @@ func (d *HFDownloader) command(ctx context.Context, f File) *exec.Cmd {
 	return cmd
 }
 
-// Fetch implements Downloader.
+// cached returns the file's path in the Hugging Face cache, or "" if it is not
+// there. Layout: <cache>/models--<org>--<name>/snapshots/<revision>/<file>.
+func (d *HFDownloader) cached(f File) string {
+	if d.CacheDir == "" {
+		return ""
+	}
+	repo := filepath.Join(d.CacheDir, "models--"+strings.ReplaceAll(f.Repo, "/", "--"))
+	var revisions []string
+	if ref, err := os.ReadFile(filepath.Join(repo, "refs", "main")); err == nil {
+		revisions = append(revisions, strings.TrimSpace(string(ref)))
+	}
+	// Without a usable ref, any revision that has the file will do: RunPod pins
+	// an endpoint to one, so there is normally only one.
+	if entries, err := os.ReadDir(filepath.Join(repo, "snapshots")); err == nil {
+		for _, e := range entries {
+			revisions = append(revisions, e.Name())
+		}
+	}
+	for _, rev := range revisions {
+		path := filepath.Join(repo, "snapshots", rev, filepath.FromSlash(f.File))
+		// Stat follows the link into blobs/, so a dangling link is a miss.
+		if info, err := os.Stat(path); rev != "" && err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+// Fetch implements Downloader. A file that is already in the cache is used
+// where it is, without copying it.
 func (d *HFDownloader) Fetch(ctx context.Context, f File) (string, error) {
+	if path := d.cached(f); path != "" {
+		log.Printf("agent: source=cache %s %s at %s", f.Repo, f.File, path)
+		return path, nil
+	}
+	log.Printf("agent: source=download %s %s (not in cache %q)", f.Repo, f.File, d.CacheDir)
 	if err := os.MkdirAll(d.Dir(f), 0o755); err != nil {
 		return "", err
 	}

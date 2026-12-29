@@ -261,3 +261,75 @@ func TestHFDownloaderCommandAndSize(t *testing.T) {
 		}
 	}
 }
+
+func TestHFDownloaderUsesCacheBeforeDownloading(t *testing.T) {
+	const rev = "aabb67"
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// addToCache stores a file the way the Hub client does: a blob, and a link
+	// to it from the snapshot.
+	addToCache := func(t *testing.T, repo, rev, file, content string) string {
+		t.Helper()
+		blob := filepath.Join(repo, "blobs", rev+"-"+filepath.Base(file))
+		if content != "" {
+			write(t, blob, content)
+		}
+		path := filepath.Join(repo, "snapshots", rev, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(blob, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	f := File{Role: RoleDraft, Repo: "o/m", File: "MTP/draft.gguf"}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, repo string) string // returns the expected path, "" for a download
+	}{
+		{"hit through refs/main", func(t *testing.T, repo string) string {
+			write(t, filepath.Join(repo, "refs", "main"), rev+"\n")
+			addToCache(t, repo, "000old", f.File, "old")
+			return addToCache(t, repo, rev, f.File, "cached")
+		}},
+		{"hit without a ref", func(t *testing.T, repo string) string {
+			return addToCache(t, repo, rev, f.File, "cached")
+		}},
+		{"repository not cached", func(*testing.T, string) string { return "" }},
+		{"other file cached", func(t *testing.T, repo string) string {
+			addToCache(t, repo, rev, "model.gguf", "cached")
+			return ""
+		}},
+		{"link to a missing blob", func(t *testing.T, repo string) string {
+			addToCache(t, repo, rev, f.File, "")
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, cache := t.TempDir(), t.TempDir()
+			// Stands in for the hf command; it is only reached on a miss.
+			bin := filepath.Join(t.TempDir(), "hf")
+			script := "#!/bin/sh\nmkdir -p \"$5/MTP\" && printf downloaded > \"$5/$3\"\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.setup(t, filepath.Join(cache, "models--o--m"))
+			if want == "" {
+				want = filepath.Join(root, "o", "m", "MTP", "draft.gguf")
+			}
+			d := &HFDownloader{Root: root, CacheDir: cache, Bin: bin}
+			got, err := d.Fetch(context.Background(), f)
+			if err != nil || got != want {
+				t.Errorf("Fetch = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}

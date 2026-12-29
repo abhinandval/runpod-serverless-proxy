@@ -258,7 +258,7 @@ func (a *Agent) download(ctx context.Context) (map[Role][]string, error) {
 				}
 			}
 		}()
-		log.Printf("agent: downloading %s %s (%s)", f.Repo, f.File, f.Role)
+		log.Printf("agent: fetching %s %s (%s)", f.Repo, f.File, f.Role)
 		path, err := a.dl.Fetch(ctx, f)
 		close(stop)
 		<-sampled

@@ -25,7 +25,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("agent: %v", err)
 	}
-	dl := &agent.HFDownloader{Root: envOr("AGENT_MODELS_DIR", "/models"), Token: os.Getenv("HF_TOKEN"), Endpoint: os.Getenv("HF_ENDPOINT")}
+	dl := &agent.HFDownloader{
+		Root: envOr("AGENT_MODELS_DIR", "/models"),
+		// Where RunPod mounts an endpoint's cached model.
+		CacheDir: envOr("AGENT_CACHE_DIR", "/runpod-volume/huggingface-cache/hub"),
+		Token:    os.Getenv("HF_TOKEN"), Endpoint: os.Getenv("HF_ENDPOINT"),
+	}
 	a := agent.New(cfg, engine, dl, nil)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -10,9 +10,9 @@ mise trust && mise install
 ```
 
 ```bash
-mkdir -p -m 700 ~/.secrets ~/.secrets/.runpod-proxy
-cp -n .env.example ~/.secrets/.runpod-proxy/.env
-chmod 600 ~/.secrets/.runpod-proxy/.env
+mkdir -p -m 700 ~/.secrets ~/.secrets/runpod-serverless-proxy
+cp -n .env.example ~/.secrets/runpod-serverless-proxy/.env
+chmod 600 ~/.secrets/runpod-serverless-proxy/.env
 ```
 
 mise loads that file automatically inside the repo, so every git worktree shares
@@ -95,7 +95,7 @@ adds a feature, reformats three files and bumps a dependency.
 
 ## Secrets and billable resources
 
-- Keys live in `~/.secrets/.runpod-proxy/.env`, a local `.env` or your shell, never in code, commits, issues or chat.
+- Keys live in `~/.secrets/runpod-serverless-proxy/.env`, a local `.env` or your shell, never in code, commits, issues or chat.
 - Use scoped RunPod keys: a management key for fleet changes and a narrower key
   for inference.
 - `probe up` creates billable endpoints and `probe down` deletes them. The tool

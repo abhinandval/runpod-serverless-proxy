@@ -258,6 +258,27 @@ Local gateway, cold llama.cpp unit on an RTX A5000.
 - With `request: 15s`: OpenAI and Anthropic streams ended with an error event,
   a non-streaming request got `504`, and the unit still answered afterwards.
 
+### Strata through the gateway (2026-12-29)
+
+Local gateway with request records on, our Strata image, `IQ2_XS`, one RTX A5000,
+FlashBoot off.
+
+- **Cold stream:** headers at 5 s, first output at 145 s, one uninterrupted
+  stream. Recorded unit events: first agent answer after 44 s, `loading` at 88 s,
+  `ready` at 145 s.
+- **Usage:** Strata accepts `stream_options.include_usage` but behaves the same
+  without it: the counts always sit on the last content chunk, next to
+  `finish_reason`, not on a chunk of their own. The gateway records them and has
+  nothing to strip, so clients see them either way.
+- OpenAI (streaming or not) and Anthropic (text and tool use) requests worked,
+  with token counts recorded for each. A malformed streaming request got its
+  `400` in 0.3 s.
+- **Claude Code:** the Bash and Read task finished correctly in 3 turns and
+  20 s. The first 17.5k-token prompt took 16.5 s; the next two turns reused about
+  17.6k cached tokens and took 1 to 2 s.
+- `first_byte_at` is the engine's first byte, not its first token: Strata opens
+  the stream before it has read the prompt (0.3 to 1.4 s here).
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with

@@ -471,6 +471,24 @@ caches whole repositories.
   into `cold_start: 15m` and got a clear error; use 30m for the first start of
   a newly cached model.
 - The model's MTP head was found and used without any setting.
-- Streaming, keep-alives and a streamed tool call worked. Asked for two cities,
-  the model called the tool for one; `parallel_tool_calls` was not set.
+- Streaming, keep-alives and a streamed tool call worked.
 - The worker scaled to zero after the idle timeout.
+
+### FlashBoot, tool calls and long answers (2026-12-29)
+
+Same model and card with `flashboot: on` and `ctx_size: 65536`.
+
+- **FlashBoot** set through `apply` was accepted, and `plan` settled. From zero
+  to the first token took 15.0 s and 7.7 s, against 120 s without it. Both
+  restarts came within seconds of scaling down; after a longer pause it may
+  take longer.
+- **Several tool calls at once** need thinking, which is on by default. With it,
+  the model called the tool for all two or three cities, in the OpenAI and the
+  Anthropic format. With `enable_thinking: false` it called for one only, even
+  with `parallel_tool_calls: true`.
+- `parallel_tool_calls: false` works. Anthropic's `disable_parallel_tool_use`
+  is ignored by llama.cpp.
+- **Long answers:** a streamed answer ran for 720 s, until our own `request`
+  limit ended it with a clear error. RunPod's documented 5.5 minute cap did not
+  apply. The default limit was raised from 5 to 10 minutes. Without streaming
+  this was not tried.

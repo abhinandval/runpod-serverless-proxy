@@ -386,8 +386,8 @@ instance or asynchronous jobs are needed.
   "ple-io=direct"}` and once with `vision: gpu`, then fix the default. Do not
   rely on Strata units until then. Details in spike-findings.md.
 - The gateway does not notice workers that still run old settings (`isStale`).
-- Parallel tool calls with Qwen4: asked for two cities, it called for one.
-  Try `parallel_tool_calls: true`.
+- llama.cpp ignores Anthropic's `disable_parallel_tool_use`; the gateway could
+  send `parallel_tool_calls: false` instead, which works.
 - Private or gated repositories: neither the token secret on a worker nor the
   cache has been tried with one. Needed before moving to our own private repos.
 - Skipping Strata's SHA-256 pass for the Unsloth files, which it pins by hash.

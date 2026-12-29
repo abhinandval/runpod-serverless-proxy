@@ -279,6 +279,73 @@ FlashBoot off.
 - `first_byte_at` is the engine's first byte, not its first token: Strata opens
   the stream before it has read the prompt (0.3 to 1.4 s here).
 
+### Cached models and the MTP draft (2026-12-29)
+
+Our llama.cpp image (`sha-cb2c2cd`, llama.cpp b12464) on load balancer endpoints,
+RTX A5000, FlashBoot off, Qwen3.8-27B UD-Q4_K_XL. The model came from
+`fermentedDairy/Qwen3.8-27B-GGUF-Text-Only-MTP`, whose model and MTP files have
+the same SHA-256 as Unsloth's.
+
+**Start-up**, from the agent's own phases:
+
+| Start | Data centre | Fetch | Load | Container start to ready |
+| --- | --- | --- | --- | --- |
+| No cached model (`hf download`) | US-IL-1 | 19.3 s | 8.0 s | 27.3 s |
+| Cached, first start of the endpoint | EU-SE-1 | 0.16 s | 5.9 s | 6.1 s |
+| Cached | CA-MTL-1 | 0.08 s | 6.3 s | 6.4 s |
+| Cached, same worker again | CA-MTL-1 | 0.07 s | 6.7 s | 6.8 s |
+| Cached, model and MTP file | US-IL-1 | 0.19 s | 19.9 s | 20.1 s |
+
+- The agent logged `source=cache` in all four cached starts. Reading 4.3 GB of
+  the cached file with direct I/O gave 6.3, 12.2 and 4.4 GB/s on the three
+  workers measured, against 0.47 GB/s at best for the global volume.
+- **Cache miss:** RunPod started no worker until the model was in place, so the
+  agent never saw one. The first worker record appeared 95 s after the first
+  request. The container started after about 446 s, mostly `THROTTLED` or with
+  no worker listed, so the model preparation time could not be separated from
+  the wait for a GPU.
+- **First request to ready is not comparable** with the earlier 65 s: every start
+  here first waited for a free A5000, although the catalog said `HIGH`.
+- On one later start in EU-SE-1 the whole file was already in the host's page
+  cache. That probably explains the 6 s loads; the 20 s load was probably a cold
+  read, which was not checked on that worker.
+
+llama.cpp start time on that EU-SE-1 worker, after dropping the file from the
+page cache (process start to healthy, two runs each):
+
+| `--load-mode` | Seconds |
+| --- | --- |
+| default (mmap) | 8.4, 9.8 |
+| `none` | 9.9, 8.6 |
+| `dio` | 5.0, 5.3 |
+
+With the file in the page cache: default 5.3 s, `none` 3.7 s (one run each).
+
+**Speculative decoding**, all rows on one worker (CA-MTL-1), temperature 0, 512
+output tokens, default draft length of 3. Two runs per cell at 16k, within 1
+percent of each other; one run per cell at 32k. Tokens/s:
+
+| Prompt | No draft | Separate MTP file | MTP head inside the model file |
+| --- | --- | --- | --- |
+| Code | 33.5 | 56.0 | 56.8 |
+| Story | 33.5 | 50.8 | 50.8 |
+| JSON | 33.4 | 84.5 | 80.9 |
+| 14.7k-token prompt, 32k context | 31.9 | 71.4 | 69.9 |
+| GPU memory once loaded, `-c 16384 -np 2` | 17.6 GB | 19.8 GB | 19.0 GB |
+| GPU memory once loaded, `-c 32768 -np 1` | 18.4 GB | 20.3 GB | 19.5 GB |
+
+- Memory is in units of 1000 MiB, of 24.6 available. The peak seen with the
+  separate file was 20.4.
+- **The separate file is not needed.** The model GGUF already contains the MTP
+  head (`blk.64.nextn.*`); `--spec-type draft-mtp` alone uses it.
+- A second worker, reading both files from the cache, gave the same speeds with
+  the separate file (56.8, 51.1 and 85.0).
+- Not tested: several requests at once, other draft lengths, higher temperature.
+
+**Config changes:** after a `PATCH` of the environment, the next request was
+several times served by a standby worker still running the old configuration.
+Do not assume the first worker after a change has the new settings.
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with

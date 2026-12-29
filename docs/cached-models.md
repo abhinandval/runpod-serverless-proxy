@@ -1,8 +1,26 @@
 # Cached models: findings and plan
 
-Status: **researched, not tested** (2026-12-29). No endpoint was created and no
-code was changed. Follows the global volume test in
+Status: **tested with llama.cpp, works on a load balancer endpoint** (2026-12-29).
+Not tested with Strata. Follows the global volume test in
 [spike-findings.md](spike-findings.md#global-volume-as-a-model-source-2026-12-29).
+
+## Result
+
+Measurements are in
+[spike-findings.md](spike-findings.md#cached-models-and-the-mtp-draft-2026-12-29).
+
+- A cache hit removes the download: 0.1 to 0.2 s instead of 19 to 26 s. The files
+  are on the GPU host's local disk (4 to 12 GB/s, page cache bypassed).
+- Container start to ready took 6 to 7 s when the file was also in the host's
+  memory, and 20 s on one other host, against 27 s for a download in the same
+  session.
+- Set the field with GraphQL `saveEndpoint`: `modelReferences: ["owner/name"]`,
+  with the endpoint's `id` and its other fields read back first. RunPod adds the
+  pinned revision. A later REST v2 `PATCH` keeps it; REST v2 does not show it.
+- The agent looks in `/runpod-volume/huggingface-cache/hub` (`AGENT_CACHE_DIR`)
+  first and logs `source=cache` or `source=download`.
+- Waiting for a free RTX A5000 took up to several minutes in this session, far
+  more than the download. Cached models do not help with that.
 
 ## Why the global volume did not help
 
@@ -34,7 +52,7 @@ From the [RunPod docs](https://docs.runpod.io/serverless/endpoints/model-caching
   mutation. No equivalent was found in the REST v2 schema that
   `internal/runpod/manage` uses.
 
-The most a cache hit can save is the download step (estimates from earlier runs):
+The most a cache hit can save is the download step (estimates made before the test):
 
 | Engine | Today | With a cache hit |
 | --- | --- | --- |
@@ -66,21 +84,10 @@ The search was not exhaustive: two of the name searches had more result pages.
 
 ## Plan
 
-1. **Test cached models on a load balancer endpoint.** The docs checked do not say
-   whether it works there. Needs the owner's go-ahead: it is a paid endpoint
-   (RTX A5000, $0.75 per GPU-hour, expected to be under $1).
-   1. Make the agent look for each file in the cache path first and fall back to
-      `hf download`. `HFDownloader` uses `--local-dir`, so it does not look there
-      today. Log which source was used.
-   2. Create one llama.cpp endpoint with `modelReferences` set to the
-      `OrbitLabsCo` repository.
-   3. Measure a cache miss and a cache hit against 65 s: first request to first
-      agent answer, download, load, ready. Confirm the files are on local disk
-      by their read speed, not just that the path exists.
-   4. Delete the endpoint.
-2. **If it works:** repeat with Strata, add the field to the management client and
-   the fleet config, and create the private repositories after checking each
-   model's licence. If it does not, keep downloading at start.
+1. **Test cached models on a load balancer endpoint.** Done, see Result.
+2. **Next:** repeat with Strata, add the field to the management client and the
+   fleet config, and create the private repositories after checking each model's
+   licence. For Qwen3.8-27B one GGUF is enough: it already contains the MTP head.
 3. **Smaller llama.cpp image.** One CUDA libraries layer is 2.06 GB of the 2.64 GB
    compressed image. Check which libraries `llama-server` loads and drop the rest.
    This helps only on hosts that do not have the image yet.

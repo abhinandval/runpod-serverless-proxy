@@ -46,7 +46,7 @@ func TestParseAppliesEnvAndBaselines(t *testing.T) {
 		t.Errorf("gateway=%+v fleet=%+v", c.Gateway, c.Fleet)
 	}
 	l, s := c.Units["llama"], c.Units["strata"]
-	if time.Duration(l.Timeouts.ColdStart) != 3*time.Minute || time.Duration(l.Timeouts.Idle) != time.Minute || time.Duration(l.Timeouts.Request) != 5*time.Minute {
+	if time.Duration(l.Timeouts.ColdStart) != 3*time.Minute || time.Duration(l.Timeouts.Idle) != time.Minute || time.Duration(l.Timeouts.Request) != 10*time.Minute {
 		t.Errorf("llama timeouts = %+v (explicit cold_start, baseline for the rest)", l.Timeouts)
 	}
 	if time.Duration(s.Timeouts.ColdStart) != 20*time.Minute || time.Duration(s.Timeouts.Idle) != 15*time.Minute {

@@ -156,8 +156,8 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 // baselines are the per-engine timeouts used when a unit sets none. They come
 // from the measured cold starts in docs/spike-findings.md.
 var baselines = map[string]Timeouts{
-	"llama.cpp": {ColdStart: Duration(5 * time.Minute), Idle: Duration(60 * time.Second), Request: Duration(5 * time.Minute)},
-	"strata":    {ColdStart: Duration(20 * time.Minute), Idle: Duration(15 * time.Minute), Request: Duration(5 * time.Minute)},
+	"llama.cpp": {ColdStart: Duration(5 * time.Minute), Idle: Duration(60 * time.Second), Request: Duration(10 * time.Minute)},
+	"strata":    {ColdStart: Duration(20 * time.Minute), Idle: Duration(15 * time.Minute), Request: Duration(10 * time.Minute)},
 }
 
 // Engines lists the engines a unit may use.

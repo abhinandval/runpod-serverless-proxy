@@ -227,7 +227,7 @@ func TestDesiredEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	if q.Name != "rsp-qwen" || q.Image != "ghcr.io/abhinandval/runpod-serverless-proxy/llamacpp:sha-abc" || q.Type != manage.TypeLoadBalancer ||
-		q.Flashboot != "FLASHBOOT" || q.Scaling.RequestCount != 2 || q.Timeout != 300000 || q.GPU.Count != 1 ||
+		q.Flashboot != "FLASHBOOT" || q.Scaling.RequestCount != 2 || q.Timeout != 600000 || q.GPU.Count != 1 ||
 		*q.Workers.Min != 0 || *q.Workers.Max != 1 || *q.Workers.IdleTimeout != 90 || *q.Workers.InitTimeout != 1200 {
 		t.Errorf("request = %+v workers = %+v", q, q.Workers)
 	}

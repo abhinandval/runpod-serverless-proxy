@@ -233,10 +233,11 @@ Timeout baselines when a unit sets none:
 | --- | --- | --- | --- |
 | `cold_start` | longest a request waits for the unit to become ready | 5 min | 20 min |
 | `idle` | how long a worker stays up without traffic | 60 s | 15 min |
-| `request` | longest one request may run once the unit is ready | 5 min | 5 min |
+| `request` | longest one request may run once the unit is ready | 10 min | 10 min |
 
-`request` is bounded by RunPod's documented 5.5 minute cap per load-balancer
-request, which is unmeasured; test a long streaming generation early.
+RunPod documents a cap of 5.5 minutes per load-balancer request, but a streamed
+answer ran for 12 minutes until our own `request` limit ended it. Not measured:
+longer ones, and long answers without streaming, which send no bytes meanwhile.
 
 ## Request lifecycle
 
@@ -389,6 +390,5 @@ instance or asynchronous jobs are needed.
   Try `parallel_tool_calls: true`.
 - Private or gated repositories: neither the token secret on a worker nor the
   cache has been tried with one. Needed before moving to our own private repos.
-- FlashBoot through `apply` has not been tried.
 - Skipping Strata's SHA-256 pass for the Unsloth files, which it pins by hash.
-- The 5.5 minute request cap on long generations.
+- Answers over 5.5 minutes without streaming (streamed ones work).

@@ -5,6 +5,7 @@
 gateway:
   listen: ":8080"
   api_keys: ["${env.GATEWAY_KEY}"]      # what clients send as their API key
+  database: "gateway.db"                # request history (SQLite); leave out to keep none
 
 fleet:
   provider: runpod

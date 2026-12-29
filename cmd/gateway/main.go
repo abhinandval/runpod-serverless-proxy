@@ -15,6 +15,7 @@ import (
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/config"
 	"github.com/abhinandval/runpod-serverless-proxy/internal/gateway"
+	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
 )
 
 func main() {
@@ -34,19 +35,43 @@ func main() {
 		log.Fatalf("gateway: %v", err)
 	}
 
+	history := "no history (gateway.database is not set)"
+	var store *record.Store
+	if path := cfg.Gateway.Database; path != "" {
+		if store, err = record.Open(path); err != nil {
+			log.Fatalf("gateway: %v", err)
+		}
+		g.Records = store
+		history = "history in " + path
+	}
+
 	// No write timeout: a response can be a stream that waits out a cold start.
 	srv := &http.Server{Addr: cfg.Gateway.Listen, Handler: g, ReadHeaderTimeout: 30 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
+		stop() // a second signal ends the process at once
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			srv.Close() // cut off what is still running, so that it gets recorded
+		}
 	}()
 
-	log.Printf("gateway: serving %d models from %d units on %s", len(cfg.Models), len(cfg.Units), cfg.Gateway.Listen)
+	log.Printf("gateway: serving %d models from %d units on %s, %s", len(cfg.Models), len(cfg.Units), cfg.Gateway.Listen, history)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("gateway: %v", err)
+	}
+	// ListenAndServe returns as soon as shutdown begins; running requests and
+	// their records still need a moment.
+	<-stopped
+	g.Wait()
+	if store != nil {
+		if err := store.Close(); err != nil {
+			log.Printf("gateway: closing history: %v", err)
+		}
 	}
 }

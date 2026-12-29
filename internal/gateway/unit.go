@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/agent"
+	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
 )
 
 // unit is the gateway's live view of one serverless unit. The request path
@@ -26,12 +28,44 @@ type unit struct {
 	readyAt   time.Time    // when the unit was last known ready; zero if not
 	waking    *wake        // in-flight wake-up shared by every waiting request
 	wakeCount int          // how many cold starts this gateway has driven
+
+	lastState, lastWorker string // the last unit event recorded
 }
 
 // wake is one shared attempt to bring a unit to ready.
 type wake struct {
 	done chan struct{}
+	cold atomic.Bool // the unit turned out to need starting
 	err  error
+}
+
+// notReadyInTime means the unit's cold-start limit passed.
+type notReadyInTime struct {
+	unit  string
+	limit time.Duration
+}
+
+func (e *notReadyInTime) Error() string {
+	return fmt.Sprintf("unit %s was not ready within %s", e.unit, e.limit)
+}
+
+// Unit states recorded in addition to the agent's phases.
+const (
+	stateWaking   = "waking"    // asked for, but no answer from the agent yet
+	stateTimedOut = "timed_out" // not ready within the cold-start limit
+)
+
+// note records a unit event if the state or the worker changed.
+func (g *Gateway) note(u *unit, state, worker, detail string, at time.Time) {
+	u.mu.Lock()
+	from := u.lastState
+	if state == from && (worker == "" || worker == u.lastWorker) {
+		u.mu.Unlock()
+		return
+	}
+	u.lastState, u.lastWorker = state, worker
+	u.mu.Unlock()
+	g.Records.UnitEvent(record.UnitEvent{Unit: u.name, WorkerID: worker, From: from, To: state, At: at, Detail: detail})
 }
 
 // markNotReady forgets that the unit was ready, so the next request wakes it.
@@ -58,10 +92,11 @@ func (g *Gateway) knownReady(u *unit) bool {
 
 // ensureReady blocks until the unit is ready, the wake-up fails, or ctx ends.
 // Concurrent callers share one wake-up: the first poll through the load
-// balancer is what makes RunPod start a worker.
-func (g *Gateway) ensureReady(ctx context.Context, u *unit) error {
+// balancer is what makes RunPod start a worker. cold reports whether the unit
+// had to be started, rather than only checked.
+func (g *Gateway) ensureReady(ctx context.Context, u *unit) (cold bool, err error) {
 	if g.knownReady(u) {
-		return nil
+		return false, nil
 	}
 	u.mu.Lock()
 	w := u.waking
@@ -77,16 +112,16 @@ func (g *Gateway) ensureReady(ctx context.Context, u *unit) error {
 
 	select {
 	case <-w.done:
-		return w.err
+		return w.cold.Load(), w.err
 	case <-ctx.Done():
-		return ctx.Err()
+		return w.cold.Load(), ctx.Err()
 	}
 }
 
 func (g *Gateway) runWake(u *unit, w *wake) {
 	ctx, cancel := context.WithTimeout(context.Background(), u.coldStart)
 	defer cancel()
-	w.err = g.pollUntilReady(ctx, u)
+	w.err = g.pollUntilReady(ctx, u, w)
 	u.mu.Lock()
 	if w.err == nil {
 		u.readyAt = g.now()
@@ -99,13 +134,29 @@ func (g *Gateway) runWake(u *unit, w *wake) {
 // pollUntilReady polls the agent's status until it reports ready or failed.
 // While no worker is up RunPod holds the call (up to about 300 s) and then
 // answers 400 "timed out waiting for worker"; both are just "not yet".
-func (g *Gateway) pollUntilReady(ctx context.Context, u *unit) error {
+func (g *Gateway) pollUntilReady(ctx context.Context, u *unit, w *wake) error {
+	// The unit counts as cold if its first answer is anything but "ready", or
+	// is slow to come: RunPod holds the call while it looks for a worker.
+	since := g.now()
+	var decided sync.Once
+	cold := func() {
+		w.cold.Store(true)
+		g.note(u, stateWaking, "", "", since)
+	}
+	slow := time.AfterFunc(g.ColdAfter, func() { decided.Do(cold) })
+	defer slow.Stop()
 	for {
 		st, err := g.agentStatus(ctx, u)
+		if err == nil && st.Phase == agent.PhaseReady {
+			decided.Do(func() {})
+		} else {
+			decided.Do(cold)
+		}
 		if err == nil {
 			u.mu.Lock()
 			u.status = st
 			u.mu.Unlock()
+			g.note(u, string(st.Phase), st.WorkerID, st.Error, g.now())
 			switch st.Phase {
 			case agent.PhaseReady:
 				return nil
@@ -115,7 +166,9 @@ func (g *Gateway) pollUntilReady(ctx context.Context, u *unit) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("unit %s was not ready within %s", u.name, u.coldStart)
+			late := &notReadyInTime{unit: u.name, limit: u.coldStart}
+			g.note(u, stateTimedOut, "", late.Error(), g.now())
+			return late
 		case <-time.After(g.PollEvery):
 		}
 	}

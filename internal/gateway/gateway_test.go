@@ -104,7 +104,7 @@ func newTestGateway(t *testing.T, f *fakeUnit) *Gateway {
 		t.Fatal(err)
 	}
 	g.PollEvery, g.KeepAliveEvery, g.ReadyTTL = 15*time.Millisecond, 4*time.Millisecond, time.Minute
-	g.CommitAfter = 4 * time.Millisecond
+	g.CommitAfter, g.ColdAfter = 4*time.Millisecond, 250*time.Millisecond
 	return g
 }
 

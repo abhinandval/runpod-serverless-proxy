@@ -10,6 +10,11 @@ spike/state.json
 # Local gateway configuration
 /config.yaml
 
+# Gateway history
+*.db
+*.db-shm
+*.db-wal
+
 # Build output
 /bin/
 /dist/

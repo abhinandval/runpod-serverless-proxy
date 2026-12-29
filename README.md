@@ -17,9 +17,9 @@ Starter engines: llama.cpp and Strata, each from our own image.
 ## Status
 
 **Phase 1 in progress.** The measurement spike is done and the design is fixed.
-The unit agent, the llama.cpp and Strata engine images and the gateway core
-exist. Request records (SQLite) and the fleet reconciler are not built yet, so
-units are still deployed by hand.
+The unit agent, the llama.cpp and Strata engine images and the gateway core,
+including request records (SQLite), exist. The fleet reconciler is not built
+yet, so units are still deployed by hand.
 
 - [spike/README.md](spike/README.md): how to run the spike
 - [docs/design.md](docs/design.md): Phase 1 design
@@ -36,12 +36,27 @@ mise trust && mise install
 mise run test
 ```
 
+## Request history
+
+With `gateway.database` set, every request leaves one row (model, unit, timings,
+tokens, how it ended) and every unit state change another. Prompts and responses
+are never stored. Times are Unix milliseconds; read them with any SQLite client,
+also while the gateway runs:
+
+```bash
+sqlite3 -header -column gateway.db "
+  SELECT model, status, count(*) AS requests, sum(input_tokens) AS input,
+         sum(output_tokens) AS output, avg(first_byte_at - received_at) AS first_byte_ms
+  FROM requests GROUP BY model, status"
+```
+
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
 | `cmd/gateway` | The gateway: client API, model routing, cold-start bridge |
 | `internal/gateway` | Request lifecycle, shared wake-up, keep-alives, response relay |
+| `internal/record` | Request and unit history in SQLite, written off the request path |
 | `internal/config` | YAML configuration with `${env.NAME}` substitution |
 | `cmd/agent` | Entrypoint of every engine image: downloads the model, starts the engine, reports status, proxies requests |
 | `internal/agent` | The agent's lifecycle, downloader and engine drivers |

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -17,9 +18,11 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/config"
+	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
 )
 
 const maxBody = 64 << 20 // largest request body accepted
@@ -34,25 +37,47 @@ type Gateway struct {
 	// Tunables; the defaults suit production and tests shorten them.
 	ReadyTTL       time.Duration // how long a unit seen ready is trusted without re-checking
 	PollEvery      time.Duration // delay between agent status polls during a cold start
+	ColdAfter      time.Duration // a unit that takes longer than this to answer a check counts as cold
 	CommitAfter    time.Duration // how long a streaming client's 200 is held back, so quick errors keep their status
 	KeepAliveEvery time.Duration // delay between keep-alives sent to a waiting streaming client
 
-	apiKeys      []string
+	Records record.Recorder // where history goes; discarded by default
+
+	apiKeys      []apiKey
 	inferenceKey string
 	client       *http.Client
-	models       map[string]*unit // model name or alias -> unit
-	modelNames   []string         // primary names, for GET /v1/models
+	models       map[string]*unit  // model name or alias -> unit
+	primary      map[string]string // model name or alias -> primary name
+	modelNames   []string          // primary names, for GET /v1/models
 	now          func() time.Time
+	running      sync.WaitGroup // requests whose record is not written yet
 }
+
+// apiKey is a gateway key with the label that stands for it in records.
+type apiKey struct{ key, label string }
+
+// keyLabel names a key in records without revealing it.
+func keyLabel(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "key_" + hex.EncodeToString(sum[:4])
+}
+
+// Wait blocks until every request has been recorded. Call it after the HTTP
+// server has stopped and before closing the recorder.
+func (g *Gateway) Wait() { g.running.Wait() }
 
 // New builds a gateway from configuration. transport reaches the units; nil
 // means the default transport.
 func New(cfg *config.Config, transport http.RoundTripper) (*Gateway, error) {
 	g := &Gateway{
-		ReadyTTL: 15 * time.Second, PollEvery: 2 * time.Second, CommitAfter: 5 * time.Second, KeepAliveEvery: 10 * time.Second,
-		apiKeys: cfg.Gateway.APIKeys, inferenceKey: cfg.Fleet.InferenceKey,
+		ReadyTTL: 15 * time.Second, PollEvery: 2 * time.Second, ColdAfter: 5 * time.Second,
+		CommitAfter: 5 * time.Second, KeepAliveEvery: 10 * time.Second,
+		Records: record.Discard{}, inferenceKey: cfg.Fleet.InferenceKey,
 		client: &http.Client{Transport: transport}, // no overall timeout: streams run long
-		models: map[string]*unit{}, now: time.Now,
+		models: map[string]*unit{}, primary: map[string]string{}, now: time.Now,
+	}
+	for _, k := range cfg.Gateway.APIKeys {
+		g.apiKeys = append(g.apiKeys, apiKey{key: k, label: keyLabel(k)})
 	}
 	units := map[string]*unit{}
 	for name, uc := range cfg.Units {
@@ -65,7 +90,7 @@ func New(cfg *config.Config, transport http.RoundTripper) (*Gateway, error) {
 	for name, m := range cfg.Models {
 		g.modelNames = append(g.modelNames, name)
 		for _, n := range append([]string{name}, m.Aliases...) {
-			g.models[n] = units[m.Unit]
+			g.models[n], g.primary[n] = units[m.Unit], name
 		}
 	}
 	sort.Strings(g.modelNames)
@@ -81,7 +106,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newRequestID()
 	w.Header().Set("X-Request-Id", id)
-	if !g.authorized(r) {
+	label, ok := g.authorized(r)
+	if !ok {
 		writeError(w, api, http.StatusUnauthorized, "authentication_error", "missing or invalid API key")
 		return
 	}
@@ -89,26 +115,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
 		g.listModels(w)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/"):
-		g.handle(w, r, api)
+		g.handle(w, r, api, id, label)
 	default:
 		writeError(w, api, http.StatusNotFound, "not_found_error", "no such route: "+r.Method+" "+r.URL.Path)
 	}
 }
 
 // authorized accepts the gateway key as a bearer token (OpenAI clients) or in
-// x-api-key (Anthropic clients).
-func (g *Gateway) authorized(r *http.Request) bool {
+// x-api-key (Anthropic clients), and returns the key's label.
+func (g *Gateway) authorized(r *http.Request) (label string, ok bool) {
 	key := r.Header.Get("x-api-key")
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		key = strings.TrimPrefix(h, "Bearer ")
 	}
-	ok := false
 	for _, k := range g.apiKeys {
-		if subtle.ConstantTimeCompare([]byte(key), []byte(k)) == 1 {
-			ok = true
+		if subtle.ConstantTimeCompare([]byte(key), []byte(k.key)) == 1 {
+			label, ok = k.label, true
 		}
 	}
-	return ok
+	return label, ok
 }
 
 func (g *Gateway) listModels(w http.ResponseWriter) {
@@ -126,43 +151,60 @@ func (g *Gateway) listModels(w http.ResponseWriter) {
 }
 
 // handle runs one inference request through its lifecycle:
-// resolve the unit, wake it if needed, forward, relay.
-func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
+// resolve the unit, wake it if needed, forward, relay. However it ends, the
+// request leaves one record.
+func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind, id, keyLabel string) {
+	ctx := r.Context()
+	rec := &record.Request{ID: id, KeyLabel: keyLabel, Format: api.String(), Path: r.URL.Path, ReceivedAt: g.now()}
+	out := &relay{w: w, ctx: ctx, api: api, rec: rec, now: g.now}
+	g.running.Add(1)
+	defer func() {
+		defer g.running.Done()
+		out.stop()
+		out.outcome(record.Cancelled, "") // nothing else ended it, so the client did
+		rec.FinishedAt = g.now()
+		g.Records.Request(*rec)
+	}()
+
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
-		writeError(w, api, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body is too large or unreadable")
+		out.fail(http.StatusRequestEntityTooLarge, "invalid_request_error", "request body is too large or unreadable", 0)
 		return
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
-		writeError(w, api, http.StatusBadRequest, "invalid_request_error", "request body is not a JSON object")
+		out.fail(http.StatusBadRequest, "invalid_request_error", "request body is not a JSON object", 0)
 		return
 	}
 	var modelName string
 	json.Unmarshal(fields["model"], &modelName)
+	rec.RequestedModel = modelName[:min(len(modelName), 200)]
 	u := g.models[modelName]
 	if u == nil {
-		writeError(w, api, http.StatusNotFound, "not_found_error", fmt.Sprintf("unknown model %q", modelName))
+		out.outcome(record.Failed, "unknown model")
+		out.fail(http.StatusNotFound, "not_found_error", fmt.Sprintf("unknown model %q", modelName), 0)
 		return
 	}
-	var stream bool
-	json.Unmarshal(fields["stream"], &stream)
+	rec.Model, rec.Unit = g.primary[modelName], u.name
+	json.Unmarshal(fields["stream"], &out.stream)
+	rec.Stream = out.stream
+	if out.stream {
+		out.stripUsage = askForUsage(r.URL.Path, fields)
+	}
 
 	if api == apiAnthropic && u.engine == "llama.cpp" {
 		demoteSystemMessages(fields)
 	}
 
-	ctx := r.Context()
-	out := &relay{w: w, ctx: ctx, api: api, stream: stream}
 	// Covers waking the unit and the engine's own silence while it reads the
 	// prompt; the relay ends it at the engine's first byte.
 	out.keepAlive(g.CommitAfter, g.KeepAliveEvery)
-	defer out.stop()
 
 	// Fast path: the unit was ready a moment ago, so send the request straight
 	// away. If the unit turns out to have gone cold, the client has seen at
 	// most keep-alives and the request falls through to the waiting path.
 	if g.knownReady(u) {
+		rec.ForwardedAt = g.now()
 		resp, err := g.forward(ctx, u, r, fields)
 		if err == nil && !unitGone(resp) {
 			out.copy(resp, g.KeepAliveEvery)
@@ -175,6 +217,7 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 		} else if errors.Is(err, errRequestLimit) {
 			// The unit is busy, not cold: sending the request again would only
 			// double the wait and the GPU time.
+			out.outcome(record.TimedOut, err.Error())
 			out.fail(http.StatusGatewayTimeout, "api_error", err.Error(), 0)
 			return
 		}
@@ -182,19 +225,26 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 	}
 
 	// Waiting path: wake the unit first.
-	if err := g.ensureReady(ctx, u); err != nil {
+	rec.ColdStart, err = g.ensureReady(ctx, u)
+	if err != nil {
 		if ctx.Err() != nil {
 			return
+		}
+		var late *notReadyInTime
+		if errors.As(err, &late) {
+			out.outcome(record.TimedOut, err.Error())
 		}
 		out.fail(http.StatusServiceUnavailable, "overloaded_error", err.Error(), 30)
 		return
 	}
+	rec.ForwardedAt = g.now()
 	resp, err := g.forward(ctx, u, r, fields)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, errRequestLimit) {
+			out.outcome(record.TimedOut, err.Error())
 			out.fail(http.StatusGatewayTimeout, "api_error", err.Error(), 0)
 			return
 		}

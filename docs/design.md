@@ -1,7 +1,9 @@
 # Phase 1 design
 
 Status: **draft for review.** Based on the measurements in
-[spike-findings.md](spike-findings.md). Nothing here is built yet.
+[spike-findings.md](spike-findings.md). Built so far: the agent, the engine
+images, the gateway core and the `requests` and `unit_events` records. Not yet:
+the fleet reconciler, and the `fleet` and `cost_samples` tables that go with it.
 
 ## Goal
 
@@ -270,12 +272,19 @@ Tables:
 
 | Table | Holds |
 | --- | --- |
-| `requests` | id, key label, model, unit, worker id, format, streaming, lifecycle timestamps, input/output tokens, status, error |
+| `requests` | id, key label, model, unit, worker id, format, streaming, cold start or not, lifecycle timestamps, input/cached/output tokens, HTTP status, how it ended, error |
 | `unit_events` | unit, worker id, from/to state or phase, timestamp (gives cold-start history) |
 | `cost_samples` | unit, period, worker-seconds, price per hour, estimated cost, billed cost once RunPod reports it |
 | `fleet` | unit, endpoint id, applied spec hash, image, version, timestamps |
 
-Prompt and response bodies are **not** stored; only metadata. Body capture is a
+A request is written once, when it ends (`completed`, `failed`, `cancelled` or
+`timed_out`); requests without a valid key are not recorded. The key label is a
+short hash of the gateway key. If the database cannot be written, up to about
+8,000 rows are kept for a retry and then dropped, so history can have gaps but
+requests never wait.
+
+Prompt and response bodies are **not** stored; only metadata. An engine's error
+text is left out for the same reason: it can quote the prompt. Body capture is a
 later, explicit opt-in.
 
 Token counts come from the response's usage data. For OpenAI-format streaming

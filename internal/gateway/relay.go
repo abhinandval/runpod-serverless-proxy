@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
 )
 
 // apiKind is the wire format a client speaks; errors and keep-alives differ.
@@ -24,6 +26,13 @@ func apiOf(path string) apiKind {
 		return apiAnthropic
 	}
 	return apiOpenAI
+}
+
+func (a apiKind) String() string {
+	if a == apiAnthropic {
+		return "anthropic"
+	}
+	return "openai"
 }
 
 // errorBody renders an error in the client's own format.
@@ -57,6 +66,18 @@ type relay struct {
 	stream  bool
 	started bool   // the 200 and SSE headers have been sent
 	halt    func() // ends the running keep-alive goroutine; nil if there is none
+
+	rec        *record.Request // filled in along the way
+	stripUsage bool            // the client did not ask for the stream's usage chunk
+	now        func() time.Time
+}
+
+// outcome records how the request ended. The first call wins, because it is
+// the closest to the cause.
+func (o *relay) outcome(s record.Status, msg string) {
+	if o.rec.Status == "" {
+		o.rec.Status, o.rec.Error = s, msg
+	}
 }
 
 func (o *relay) flush() {
@@ -119,6 +140,7 @@ func (o *relay) start() {
 	h.Set("X-Accel-Buffering", "no") // ask reverse proxies not to buffer the stream
 	o.w.WriteHeader(http.StatusOK)
 	o.flush()
+	o.rec.HTTPStatus = http.StatusOK
 	o.started = true
 }
 
@@ -135,7 +157,9 @@ func (o *relay) stop() {
 // tells the client, in seconds, when to try again.
 func (o *relay) fail(code int, typ, msg string, retryAfter int) {
 	o.stop()
+	o.outcome(record.Failed, msg)
 	if !o.started {
+		o.rec.HTTPStatus = code
 		if retryAfter > 0 {
 			o.w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -157,6 +181,11 @@ func (o *relay) fail(code int, typ, msg string, retryAfter int) {
 func (o *relay) copy(resp *http.Response, every time.Duration) {
 	defer resp.Body.Close()
 	o.stop()
+	o.rec.WorkerID = resp.Header.Get("X-Runpod-Worker-Id")
+	if resp.StatusCode >= http.StatusBadRequest || o.started && resp.StatusCode != http.StatusOK {
+		// The engine's message is left out: it can quote the prompt.
+		o.outcome(record.Failed, "engine returned status "+strconv.Itoa(resp.StatusCode))
+	}
 	if o.started {
 		if resp.StatusCode != http.StatusOK {
 			// The 200 is already on the wire; surface the engine's error in-stream.
@@ -172,6 +201,7 @@ func (o *relay) copy(resp *http.Response, every time.Duration) {
 			}
 		}
 		o.w.WriteHeader(resp.StatusCode)
+		o.rec.HTTPStatus = resp.StatusCode
 		// From here on only an event stream can carry keep-alives or an error.
 		o.started = resp.StatusCode == http.StatusOK && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	}
@@ -180,19 +210,37 @@ func (o *relay) copy(resp *http.Response, every time.Duration) {
 		o.keepAlive(0, every)
 		defer o.stop()
 	}
+	tap := &usageTap{sse: o.started, strip: o.started && o.stripUsage}
+	defer func() {
+		tap.fill(o.rec)
+		if tap.ended { // some clients hang up as soon as they have seen the end marker
+			o.outcome(record.Completed, "")
+		}
+	}()
 	buf := make([]byte, 32*1024)
 	sent := false
 	for {
 		n, err := resp.Body.Read(buf)
 		o.stop()
+		var out []byte
 		if n > 0 {
-			if _, werr := o.w.Write(buf[:n]); werr != nil {
+			if o.rec.FirstByteAt.IsZero() {
+				o.rec.FirstByteAt = o.now()
+			}
+			out = tap.feed(buf[:n])
+		}
+		if err != nil {
+			out = append(out[:len(out):len(out)], tap.rest()...)
+		}
+		if len(out) > 0 {
+			if _, werr := o.w.Write(out); werr != nil {
 				return // the client went away; closing the body cancels the unit's work
 			}
 			o.flush()
 			sent = true
 		}
-		if err == io.EOF {
+		if err == io.EOF || err != nil && tap.ended {
+			o.outcome(record.Completed, "")
 			return
 		}
 		if err != nil {
@@ -208,14 +256,16 @@ func (o *relay) cutOff(err error, sent bool) {
 	if o.ctx.Err() != nil {
 		return // the client went away, which is what ended the response
 	}
+	msg := "the unit's response was cut off: " + err.Error()
+	if errors.Is(err, context.DeadlineExceeded) {
+		msg = "the response was cut off: the request reached the unit's time limit"
+		o.outcome(record.TimedOut, msg)
+	}
+	o.outcome(record.Failed, msg)
 	if !o.started {
 		// The status is sent and the body is not a stream: dropping the
 		// connection is the only way left to signal an incomplete response.
 		panic(http.ErrAbortHandler)
-	}
-	msg := "the unit's response was cut off: " + err.Error()
-	if errors.Is(err, context.DeadlineExceeded) {
-		msg = "the response was cut off: the request reached the unit's time limit"
 	}
 	if sent {
 		io.WriteString(o.w, "\n\n") // close an event that broke off in the middle

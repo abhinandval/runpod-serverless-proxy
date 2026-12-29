@@ -20,10 +20,13 @@ const (
 	flushEvery = time.Second
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
-// Times are Unix milliseconds in UTC.
-const schema = `
+// migrations[i] takes the database from version i to i+1. Times are Unix
+// milliseconds in UTC.
+var migrations = [schemaVersion]string{historySchema, fleetSchema}
+
+const historySchema = `
 CREATE TABLE requests (
 	id                  TEXT PRIMARY KEY,
 	key_label           TEXT NOT NULL,
@@ -72,8 +75,20 @@ type Store struct {
 
 // Open opens or creates the database at path and starts its writer.
 func Open(path string) (*Store, error) {
-	if strings.Contains(path, "?") {
-		return nil, fmt.Errorf("database path %q must not contain '?'", path)
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db, queue: make(chan any, queueSize), quit: make(chan struct{}), done: make(chan struct{})}
+	go s.run()
+	return s, nil
+}
+
+// openDB opens or creates the database at path and brings its schema up to date.
+func openDB(path string) (*sql.DB, error) {
+	db, err := connect(path) // checks the path; nothing is opened yet
+	if err != nil {
+		return nil, err
 	}
 	// Create the file ourselves: SQLite would make it readable by everyone.
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -81,42 +96,56 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	f.Close()
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("database %s: %w", path, err)
+	}
+	return db, nil
+}
+
+func connect(path string) (*sql.DB, error) {
+	if strings.Contains(path, "?") {
+		return nil, fmt.Errorf("database path %q must not contain '?'", path)
+	}
 	// WAL lets other processes read the history while the gateway writes it.
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("database %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("database %s: %w", path, err)
+	return db, nil
+}
+
+func version(db *sql.DB) (int, error) {
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return 0, err
 	}
-	s := &Store{db: db, queue: make(chan any, queueSize), quit: make(chan struct{}), done: make(chan struct{})}
-	go s.run()
-	return s, nil
+	if v < 0 || v > schemaVersion {
+		return 0, fmt.Errorf("schema version %d is not one this gateway knows (up to %d)", v, schemaVersion)
+	}
+	return v, nil
 }
 
 func migrate(db *sql.DB) error {
-	var v int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+	v, err := version(db)
+	if err != nil {
 		return err
 	}
-	switch v {
-	case schemaVersion:
-		return nil
-	case 0:
+	for ; v < schemaVersion; v++ {
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
-		if _, err := tx.Exec(schema + fmt.Sprintf("PRAGMA user_version = %d;", schemaVersion)); err != nil {
+		if _, err := tx.Exec(migrations[v] + fmt.Sprintf("PRAGMA user_version = %d;", v+1)); err != nil {
+			tx.Rollback()
 			return err
 		}
-		return tx.Commit()
-	default:
-		return fmt.Errorf("schema version %d is not the version %d this gateway knows", v, schemaVersion)
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // Request implements Recorder.

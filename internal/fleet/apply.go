@@ -92,7 +92,7 @@ func (a *Applier) step(ctx context.Context, prefix string, s Step) error {
 		}
 		return a.Store.SaveDeployment(deployment(s, s.EndpointID, s.version))
 	case Update:
-		ep, err := a.Client.UpdateEndpoint(ctx, s.EndpointID, s.patch)
+		ep, err := a.update(ctx, s)
 		if err != nil {
 			return explain(err, s.Name)
 		}
@@ -103,7 +103,7 @@ func (a *Applier) step(ctx context.Context, prefix string, s Step) error {
 		if ep.Version != nil && *ep.Version != s.version {
 			a.Logf("%s: workers started before this change may still answer the first requests", s.Unit)
 		}
-		return settled(ep, s.want)
+		return settled(ep, s.want.CreateEndpointRequest)
 	case Create:
 		return a.create(ctx, s)
 	case Forget:
@@ -126,7 +126,7 @@ func (a *Applier) create(ctx context.Context, s Step) error {
 	if err := a.Store.SaveDeployment(record.Deployment{Unit: s.Unit, EndpointName: s.Name}); err != nil {
 		return err
 	}
-	ep, err := a.Client.CreateEndpoint(ctx, s.want)
+	ep, err := a.Client.CreateEndpoint(ctx, s.want.CreateEndpointRequest)
 	if err != nil {
 		var refused *manage.APIError
 		if errors.As(err, &refused) && refused.Status < 500 {
@@ -139,7 +139,48 @@ func (a *Applier) create(ctx context.Context, s Step) error {
 	if err := a.save(s, ep); err != nil {
 		return err
 	}
-	return settled(ep, s.want)
+	if s.want.Cached != "" {
+		if ep, err = a.cache(ctx, ep.ID, s.want); err != nil {
+			return fmt.Errorf("the endpoint works but its model is not cached; apply again to retry: %w", err)
+		}
+		if err := a.save(s, ep); err != nil {
+			return err
+		}
+	}
+	return settled(ep, s.want.CreateEndpointRequest)
+}
+
+func (a *Applier) update(ctx context.Context, s Step) (ep *manage.Endpoint, err error) {
+	if !s.recache || len(s.Changes) > 1 { // something other than the cached model changes
+		if ep, err = a.Client.UpdateEndpoint(ctx, s.EndpointID, s.patch); err != nil {
+			return nil, err
+		}
+	}
+	if s.recache {
+		return a.cache(ctx, s.EndpointID, s.want)
+	}
+	return ep, nil
+}
+
+// cache sets the cached model and returns the endpoint as it is afterwards.
+// The API for it rewrites the whole endpoint without covering every setting,
+// so anything it lost is put back.
+func (a *Applier) cache(ctx context.Context, id string, want target) (*manage.Endpoint, error) {
+	got, err := a.Client.SetCachedModel(ctx, id, want.Cached)
+	if err != nil {
+		return nil, fmt.Errorf("cached model: %w", err)
+	}
+	if !cachesOnly(got, want.Cached) {
+		return nil, fmt.Errorf("cached model: asked RunPod for %q, it reports %q", want.Cached, list(got))
+	}
+	ep, err := a.Client.GetEndpoint(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if lost, patch := diff(*ep, want.CreateEndpointRequest); len(lost) > 0 {
+		return a.Client.UpdateEndpoint(ctx, id, patch)
+	}
+	return ep, nil
 }
 
 func (a *Applier) delete(ctx context.Context, prefix string, s Step) error {

@@ -21,6 +21,7 @@ units:
     model:
       repo: unsloth/Qwen3.8-27B-GGUF
       files: ["Qwen3.8-27B-UD-Q4_K_XL.gguf"]
+      # cached: true                           # see docs/cached-models.md before using it
       # projector: {file: "mmproj-F16.gguf"}   # vision
       # draft: {spec_type: none}               # speculative decoding is on by default
     engine_args: {ctx_size: 32768, parallel: 1}  # llama-server flags, long names

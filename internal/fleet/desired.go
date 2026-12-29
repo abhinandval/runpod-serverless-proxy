@@ -44,10 +44,18 @@ var (
 	argForm    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
+// target is what a unit's endpoint should be.
+type target struct {
+	manage.CreateEndpointRequest
+	// Cached is the repository RunPod keeps on its hosts. It is apart from the
+	// request because only RunPod's GraphQL API can set it.
+	Cached string `json:"cached,omitempty"`
+}
+
 // desired returns the endpoint a unit should have. hfSecret names the account
 // secret holding the Hugging Face token; empty means there is none.
-func desired(unit string, u config.Unit, prefix, hfSecret string) (manage.CreateEndpointRequest, error) {
-	var none manage.CreateEndpointRequest
+func desired(unit string, u config.Unit, prefix, hfSecret string) (target, error) {
+	var none target
 	image, ok := images[u.Engine]
 	if !ok {
 		return none, fmt.Errorf("engine %q has no image", u.Engine)
@@ -68,11 +76,12 @@ func desired(unit string, u config.Unit, prefix, hfSecret string) (manage.Create
 	if hfSecret != "" {
 		env["HF_TOKEN"] = manage.SecretRef(hfSecret)
 	}
+	var repo string
 	var err error
 	if u.Engine == "strata" {
-		err = strataEnv(u, env)
+		repo, err = strataEnv(u, env)
 	} else {
-		err = llamaEnv(unit, u, env)
+		repo, err = llamaEnv(unit, u, env)
 	}
 	if err != nil {
 		return none, err
@@ -93,7 +102,10 @@ func desired(unit string, u config.Unit, prefix, hfSecret string) (manage.Create
 	if flashboot == "" {
 		flashboot = "OFF"
 	}
-	return manage.CreateEndpointRequest{
+	if !u.Model.Cached {
+		repo = ""
+	}
+	return target{Cached: repo, CreateEndpointRequest: manage.CreateEndpointRequest{
 		Container: manage.Container{
 			Image: imageBase + image + ":" + u.EngineVersion,
 			Disk:  u.Spec.DiskGB, Env: env, Ports: []string{agentPort + "/http"},
@@ -103,7 +115,7 @@ func desired(unit string, u config.Unit, prefix, hfSecret string) (manage.Create
 		Scaling:   manage.Scaling{Type: manage.ScalingRequestCount, RequestCount: concurrency},
 		Timeout:   int(time.Duration(u.Timeouts.Request).Milliseconds()),
 		Flashboot: flashboot,
-	}, nil
+	}}, nil
 }
 
 func seconds(d config.Duration) int { return int(time.Duration(d).Seconds()) }
@@ -203,16 +215,17 @@ func setJSON(env map[string]string, key string, v any) error {
 var llamaReserved = map[string]bool{"host": true, "port": true, "model": true, "alias": true, "mmproj": true, "api_key": true,
 	"spec_type": true, "spec_draft_model": true}
 
-func llamaEnv(unit string, u config.Unit, env map[string]string) error {
+// llamaEnv adds the engine's settings to env and returns the model's repository.
+func llamaEnv(unit string, u config.Unit, env map[string]string) (repo string, err error) {
 	if u.Model.Family != "" || u.Model.Size != "" {
-		return errors.New("model.family and model.size are for strata; llama.cpp needs model.repo and model.files")
+		return "", errors.New("model.family and model.size are for strata; llama.cpp needs model.repo and model.files")
 	}
 	list, err := files(u.Model)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := setJSON(env, "AGENT_FILES", list); err != nil {
-		return err
+		return "", err
 	}
 	env["AGENT_MODEL_NAME"] = unit
 	if d := u.Model.Draft; d != nil && d.SpecType != "" {
@@ -225,10 +238,10 @@ func llamaEnv(unit string, u config.Unit, env map[string]string) error {
 	}
 	for _, k := range sortedKeys(u.EngineArgs) {
 		if !argForm.MatchString(k) {
-			return fmt.Errorf("engine_args.%s: write the flag's long name with underscores, like ctx_size", k)
+			return "", fmt.Errorf("engine_args.%s: write the flag's long name with underscores, like ctx_size", k)
 		}
 		if llamaReserved[k] {
-			return fmt.Errorf("engine_args.%s is set from the rest of the unit", k)
+			return "", fmt.Errorf("engine_args.%s is set from the rest of the unit", k)
 		}
 		flag := strings.ReplaceAll(k, "_", "-")
 		if on, ok := u.EngineArgs[k].(bool); ok {
@@ -240,11 +253,11 @@ func llamaEnv(unit string, u config.Unit, env map[string]string) error {
 		}
 		v, err := scalar(u.EngineArgs[k])
 		if err != nil {
-			return fmt.Errorf("engine_args.%s: %w", k, err)
+			return "", fmt.Errorf("engine_args.%s: %w", k, err)
 		}
 		args = append(args, "--"+flag, v)
 	}
-	return setJSON(env, "AGENT_ENGINE_ARGS", args)
+	return u.Model.Repo, setJSON(env, "AGENT_ENGINE_ARGS", args)
 }
 
 // The published Qwen files: every size is two shards in a folder of its own.
@@ -253,17 +266,18 @@ const (
 	strataShard = "%[1]s/Qwen3.8-Flash-Next-GSQ-RCO-%[1]s-%05[2]d-of-00002.gguf"
 )
 
-func strataEnv(u config.Unit, env map[string]string) error {
+// strataEnv adds the engine's settings to env and returns the model's repository.
+func strataEnv(u config.Unit, env map[string]string) (repo string, err error) {
 	m := u.Model
 	if m.Family == "" || m.Size == "" {
-		return errors.New("strata needs model.family and model.size, for example qwen and IQ2_XS")
+		return "", errors.New("strata needs model.family and model.size, for example qwen and IQ2_XS")
 	}
 	if m.Draft != nil {
-		return errors.New("model.draft: strata's draft layer is part of its image, remove it")
+		return "", errors.New("model.draft: strata's draft layer is part of its image, remove it")
 	}
 	if len(m.Files) == 0 {
 		if m.Family != "qwen" {
-			return fmt.Errorf("model.repo and model.files are needed for strata family %q", m.Family)
+			return "", fmt.Errorf("model.repo and model.files are needed for strata family %q", m.Family)
 		}
 		if m.Repo == "" {
 			m.Repo = strataRepo
@@ -272,10 +286,10 @@ func strataEnv(u config.Unit, env map[string]string) error {
 	}
 	list, err := files(m)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := setJSON(env, "AGENT_FILES", list); err != nil {
-		return err
+		return "", err
 	}
 	settings := map[string]string{}
 	for _, k := range sortedKeys(u.EngineArgs) {
@@ -283,9 +297,9 @@ func strataEnv(u config.Unit, env map[string]string) error {
 		_, taken := env[name]
 		switch {
 		case !argForm.MatchString(k):
-			return fmt.Errorf("engine_args.%s: write Strata's setting in lower case, like context", k)
+			return "", fmt.Errorf("engine_args.%s: write Strata's setting in lower case, like context", k)
 		case taken, strings.HasPrefix(name, "AGENT_"), name == "FAMILY", name == "MODEL", name == "MODEL_PATH", name == "API_KEY", name == "HF_TOKEN":
-			return fmt.Errorf("engine_args.%s is set from the rest of the unit", k)
+			return "", fmt.Errorf("engine_args.%s is set from the rest of the unit", k)
 		}
 		if on, ok := u.EngineArgs[k].(bool); ok {
 			settings[name] = map[bool]string{true: "on", false: "off"}[on]
@@ -293,7 +307,7 @@ func strataEnv(u config.Unit, env map[string]string) error {
 		}
 		v, err := scalar(u.EngineArgs[k])
 		if err != nil {
-			return fmt.Errorf("engine_args.%s: %w", k, err)
+			return "", fmt.Errorf("engine_args.%s: %w", k, err)
 		}
 		settings[name] = v
 	}
@@ -301,7 +315,7 @@ func strataEnv(u config.Unit, env map[string]string) error {
 	for k, v := range settings {
 		env[k] = v
 	}
-	return nil
+	return m.Repo, nil
 }
 
 func scalar(v any) (string, error) {

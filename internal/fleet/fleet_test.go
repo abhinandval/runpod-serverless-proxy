@@ -46,6 +46,7 @@ type fakeRunPod struct {
 	t         *testing.T
 	endpoints map[string]map[string]any
 	secrets   map[string]string // name -> value
+	cached    map[string]string // endpoint id -> repository
 	writes    []string          // method and path of everything but GET
 	reject    func(method, path string) (status int, detail string)
 	override  map[string]any // values used instead of what a create asks for
@@ -53,7 +54,34 @@ type fakeRunPod struct {
 }
 
 func newFake(t *testing.T) *fakeRunPod {
-	return &fakeRunPod{t: t, endpoints: map[string]map[string]any{}, secrets: map[string]string{}}
+	return &fakeRunPod{t: t, endpoints: map[string]map[string]any{}, secrets: map[string]string{}, cached: map[string]string{}}
+}
+
+// graphql plays the cached model calls. Saving loses the CUDA floor, a setting
+// that is not among the fields sent back.
+func (f *fakeRunPod) graphql(body map[string]any) any {
+	if strings.HasPrefix(body["query"].(string), "mutation") {
+		input := body["variables"].(map[string]any)["input"].(map[string]any)
+		id := input["id"].(string)
+		f.writes = append(f.writes, "saveEndpoint "+id)
+		delete(f.cached, id)
+		refs := []string{}
+		for _, r := range input["modelReferences"].([]any) {
+			f.cached[id] = "https://huggingface.co/" + r.(string) + ":abc123"
+			refs = append(refs, f.cached[id])
+		}
+		f.endpoints[id]["gpu"].(map[string]any)["minCudaVersion"] = "12.0"
+		return map[string]any{"saveEndpoint": map[string]any{"id": id, "modelReferences": refs}}
+	}
+	list := []any{}
+	for id := range f.endpoints {
+		e := map[string]any{"id": id}
+		if ref := f.cached[id]; ref != "" {
+			e["modelReferences"] = []string{ref}
+		}
+		list = append(list, e)
+	}
+	return map[string]any{"myself": map[string]any{"endpoints": list}}
 }
 
 func (f *fakeRunPod) client() *manage.Client {
@@ -71,6 +99,10 @@ func (f *fakeRunPod) RoundTrip(r *http.Request) (*http.Response, error) {
 	answer := func(status int, v any) {
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(v)
+	}
+	if r.URL.Path == "/graphql" {
+		answer(200, map[string]any{"data": f.graphql(body)})
+		return w.Result(), nil
 	}
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
@@ -143,7 +175,7 @@ func (f *fakeRunPod) deploy(cfg *config.Config, unit string) manage.Endpoint {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	ep, err := f.client().CreateEndpoint(context.Background(), want)
+	ep, err := f.client().CreateEndpoint(context.Background(), want.CreateEndpointRequest)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -565,5 +597,42 @@ func TestApplyReportsWhatRunPodIgnored(t *testing.T) {
 	}
 	if stateOf(t, store).Deployments["qwen"].EndpointID != "ep1" {
 		t.Error("the endpoint must be recorded all the same")
+	}
+}
+
+func TestApplyCachedModel(t *testing.T) {
+	f, store := newFake(t), openStore(t)
+	cached := strings.NewReplacer("files: [m.gguf]", "files: [m.gguf], cached: true", "pools: [AMPERE_24]", `pools: [AMPERE_24], min_cuda: "12.8"`).Replace(base)
+	c := parse(t, cached)
+	if _, out := build(t, f, c, record.FleetState{}); !strings.Contains(out, "model.cached                  org/m") {
+		t.Errorf("plan:\n%s", out)
+	}
+
+	// Setting the cached model loses the CUDA floor, which apply restores.
+	if _, err := apply(t, f, c, store, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := "[POST /v2/serverless saveEndpoint ep1 PATCH /v2/serverless/ep1]"; fmt.Sprint(f.writes) != want {
+		t.Errorf("writes = %v, want %s", f.writes, want)
+	}
+	if got := f.endpoints["ep1"]["gpu"].(map[string]any)["minCudaVersion"]; got != "12.8" || f.cached["ep1"] == "" {
+		t.Errorf("min cuda %v, cached %v", got, f.cached)
+	}
+	// The pinned revision RunPod adds is not a difference.
+	if p, out := build2(t, f, c, stateOf(t, store)); p.Steps[0].Action != Keep || p.Pending(true) {
+		t.Errorf("plan after applying:\n%s", out)
+	}
+
+	// Another repository, then none.
+	moved := parse(t, strings.Replace(cached, "org/m", "org/other", 1))
+	if _, err := apply(t, f, moved, store, false); err != nil || !strings.Contains(f.cached["ep1"], "org/other") {
+		t.Errorf("err = %v cached = %v", err, f.cached)
+	}
+	plain := parse(t, strings.NewReplacer("org/m", "org/other", ", cached: true", "").Replace(cached))
+	if _, out := build2(t, f, plain, stateOf(t, store)); !strings.Contains(out, "model.cached  org/other -> (removed)") {
+		t.Errorf("plan:\n%s", out)
+	}
+	if _, err := apply(t, f, plain, store, false); err != nil || len(f.cached) != 0 || strings.HasPrefix(f.writes[0], "PATCH") {
+		t.Errorf("err = %v cached = %v writes = %v", err, f.cached, f.writes)
 	}
 }

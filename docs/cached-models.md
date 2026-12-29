@@ -22,6 +22,14 @@ Measurements are in
 - Waiting for a free RTX A5000 took up to several minutes in this session, far
   more than the download. Cached models do not help with that.
 
+## Using it
+
+Set `cached: true` on the unit's `model`; `gateway fleet apply` does the rest.
+Only the repository of the main model is cached; projector and draft files from
+other repositories are still downloaded. Choose a repository that holds little
+else (see below). Not checked on RunPod yet: setting it through `apply`, removing
+it again, and private repositories.
+
 ## Why the global volume did not help
 
 Mounting it did skip the Hugging Face download, but the volume is remote object
@@ -85,8 +93,8 @@ The search was not exhaustive: two of the name searches had more result pages.
 ## Plan
 
 1. **Test cached models on a load balancer endpoint.** Done, see Result.
-2. **Next:** repeat with Strata, add the field to the management client and the
-   fleet config, and create the private repositories after checking each model's
+2. The field is in the management client and the fleet config. **Next:** repeat
+   with Strata, and create the private repositories after checking each model's
    licence. For Qwen3.8-27B one GGUF is enough: it already contains the MTP head.
 3. **Smaller llama.cpp image.** One CUDA libraries layer is 2.06 GB of the 2.64 GB
    compressed image. Check which libraries `llama-server` loads and drop the rest.

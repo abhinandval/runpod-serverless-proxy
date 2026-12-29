@@ -178,6 +178,7 @@ units:
       source: huggingface
       repo: unsloth/Qwen3.8-27B-GGUF
       files: ["Qwen3.8-27B-UD-Q4_K_XL.gguf"]
+      cached: false                          # true: RunPod keeps the whole repo on its hosts (cached-models.md)
       projector: {file: "mmproj-F16.gguf"}   # optional; repo defaults to the model's
       draft: {repo: <org/repo>, file: "<mtp head>.gguf", spec_type: draft-mtp}   # optional; not needed when the model has an MTP head. {spec_type: none} turns it off
     engine_args: {ctx_size: 16384, parallel: 2}
@@ -334,6 +335,10 @@ the client did not ask for it.
   `<name_prefix>hf-token` and units refer to it. RunPod never returns a secret's
   value, so a fingerprint in the database tells when it has to be replaced.
   `--prune` does not delete the secret.
+- `model.cached` is set through RunPod's GraphQL API after the REST calls,
+  because REST v2 does not have it. That call rewrites the endpoint, so `apply`
+  reads it again and restores what was lost. The revision RunPod pins is not
+  compared: a newer one is picked up only by removing and setting the field.
 - Not compared, so changes made by hand there go unnoticed: data centers,
   volumes, start command, tags.
 - The gateway reads the endpoint ids when it starts; restart it after `apply`

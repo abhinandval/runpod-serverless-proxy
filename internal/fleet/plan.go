@@ -35,8 +35,9 @@ type Step struct {
 	Notes      []string
 	Problem    string // why the step is blocked
 
-	want    manage.CreateEndpointRequest
+	want    target
 	patch   manage.UpdateEndpointRequest
+	recache bool // the cached model has to change, which patch cannot do
 	version int  // RunPod's configuration version before the change
 	record  bool // our database does not describe the endpoint yet
 }
@@ -93,6 +94,11 @@ func Build(ctx context.Context, cfg *config.Config, state record.FleetState, mc 
 	for _, e := range endpoints {
 		b.byID[e.ID], b.byName[e.Name] = e, e
 	}
+	if len(endpoints) > 0 {
+		if b.cached, err = mc.CachedModels(ctx); err != nil {
+			return nil, fmt.Errorf("list cached models: %w", err)
+		}
+	}
 	p := &Plan{Prefix: prefix}
 
 	deployed := false
@@ -134,6 +140,18 @@ type builder struct {
 	state            record.FleetState
 	gpus             []manage.GPUType
 	byID, byName     map[string]manage.Endpoint
+	cached           map[string][]string // cached repositories by endpoint id
+}
+
+const cachedNote = "RunPod caches everything in that repository, not only the files used, at its current revision"
+
+// cachesOnly reports whether repo is the one cached repository. An empty repo
+// asks for none.
+func cachesOnly(cached []string, repo string) bool {
+	if repo == "" {
+		return len(cached) == 0
+	}
+	return len(cached) == 1 && strings.EqualFold(cached[0], repo)
 }
 
 // skipReason says why a unit is not ours to deploy, or "" if it is.
@@ -164,7 +182,7 @@ func (b *builder) unit(name string, u config.Unit) Step {
 	if s.want, err = desired(name, u, b.prefix, b.hfSecret); err != nil {
 		return block("%v", err)
 	}
-	notes, err := b.checkGPU(s.want)
+	notes, err := b.checkGPU(s.want.CreateEndpointRequest)
 	if err != nil {
 		return block("%v", err)
 	}
@@ -178,7 +196,11 @@ func (b *builder) unit(name string, u config.Unit) Step {
 	}
 	if !found {
 		s.Action, s.EndpointID = Create, ""
-		s.Changes, _ = diff(manage.Endpoint{}, s.want)
+		s.Changes, _ = diff(manage.Endpoint{}, s.want.CreateEndpointRequest)
+		if s.want.Cached != "" {
+			s.Changes = append(s.Changes, Change{Field: "model.cached", New: s.want.Cached})
+			notes = append(notes, cachedNote)
+		}
 		s.Notes = append(s.Notes, notes...)
 		return s
 	}
@@ -193,7 +215,14 @@ func (b *builder) unit(name string, u config.Unit) Step {
 		s.version = *live.Version
 	}
 	rec := b.state.Deployments[name]
-	s.Changes, s.patch = diff(live, s.want)
+	s.Changes, s.patch = diff(live, s.want.CreateEndpointRequest)
+	if cached := b.cached[live.ID]; !cachesOnly(cached, s.want.Cached) {
+		s.recache = true
+		s.Changes = append(s.Changes, Change{"model.cached", list(cached), s.want.Cached})
+		if s.want.Cached != "" {
+			notes = append(notes, cachedNote)
+		}
+	}
 	s.Action = Keep
 	s.record = rec.EndpointID != live.ID || rec.SpecHash != hashOf(s.want)
 	if len(s.Changes) > 0 {

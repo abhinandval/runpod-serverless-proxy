@@ -61,9 +61,11 @@ type Unit struct {
 
 // UnitModel says which model files a unit downloads.
 type UnitModel struct {
-	Source    string     `yaml:"source"` // huggingface, the default
-	Repo      string     `yaml:"repo"`
-	Files     []string   `yaml:"files"`
+	Source string   `yaml:"source"` // huggingface, the default
+	Repo   string   `yaml:"repo"`
+	Files  []string `yaml:"files"`
+	// Cached has RunPod keep the whole repository on the hosts it uses.
+	Cached    bool       `yaml:"cached"`
 	Projector *ModelFile `yaml:"projector"`
 	Draft     *Draft     `yaml:"draft"`
 	Family    string     `yaml:"family"` // Strata only

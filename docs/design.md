@@ -239,7 +239,9 @@ received -> waking -> waiting_for_unit -> streaming -> completed
    client cannot mistake a partial body for a complete one.
 8. A client disconnect cancels the upstream request.
 
-Retries happen only before the first upstream byte reaches the client.
+Retries happen only before the first upstream byte reaches the client, and never
+after the `request` limit: the engine has already spent that time, so the client
+gets a `504` (or an error event once the stream has started).
 
 ### Engine quirks
 

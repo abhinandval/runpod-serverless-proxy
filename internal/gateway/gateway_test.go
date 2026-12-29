@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,6 +266,36 @@ func TestKeepAlivesLastUntilTheEnginesFirstByte(t *testing.T) {
 				t.Errorf("want keep-alives only before the engine's data, got %q", out)
 			}
 		})
+	}
+}
+
+func TestRequestThatHitsItsLimitIsNotSentAgain(t *testing.T) {
+	for _, warm := range []bool{true, false} {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/agent/status" {
+				json.NewEncoder(w).Encode(agent.Status{Phase: agent.PhaseReady})
+				return
+			}
+			calls.Add(1)
+			io.Copy(io.Discard, r.Body)
+			<-r.Context().Done() // the engine never answers
+		}))
+		g := newTestGateway(t, &fakeUnit{})
+		g.client = srv.Client()
+		u := g.models["qwen"]
+		u.baseURL, u.request = srv.URL, 50*time.Millisecond
+		if warm {
+			u.readyAt = time.Now()
+		}
+		rec := do(g, "POST", "/v1/chat/completions", "gw-key", `{"model":"qwen"}`)
+		if rec.Code != 504 || !strings.Contains(rec.Body.String(), "time limit") || calls.Load() != 1 {
+			t.Errorf("warm %v: got %d %s after %d calls, want 504 after 1", warm, rec.Code, rec.Body, calls.Load())
+		}
+		if !g.knownReady(u) {
+			t.Errorf("warm %v: a slow request made the gateway think the unit went cold", warm)
+		}
+		srv.Close()
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,11 @@ import (
 )
 
 const maxBody = 64 << 20 // largest request body accepted
+
+// errRequestLimit means the unit took the request but did not answer within
+// its request limit. It is told apart from other timeouts, such as failing to
+// connect, because the engine has already spent that time on the request.
+var errRequestLimit = fmt.Errorf("the request reached the unit's time limit: %w", context.DeadlineExceeded)
 
 // Gateway serves the client API. Create it with New.
 type Gateway struct {
@@ -166,6 +172,11 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 			resp.Body.Close()
 		} else if ctx.Err() != nil {
 			return // the client went away
+		} else if errors.Is(err, errRequestLimit) {
+			// The unit is busy, not cold: sending the request again would only
+			// double the wait and the GPU time.
+			out.fail(http.StatusGatewayTimeout, "api_error", err.Error(), 0)
+			return
 		}
 		u.markNotReady()
 	}
@@ -181,6 +192,10 @@ func (g *Gateway) handle(w http.ResponseWriter, r *http.Request, api apiKind) {
 	resp, err := g.forward(ctx, u, r, fields)
 	if err != nil {
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errRequestLimit) {
+			out.fail(http.StatusGatewayTimeout, "api_error", err.Error(), 0)
 			return
 		}
 		u.markNotReady()
@@ -221,7 +236,7 @@ func (g *Gateway) forward(ctx context.Context, u *unit, r *http.Request, fields 
 	}
 	// The per-request limit covers the whole exchange, so the cancel function
 	// travels with the body and runs when the relay closes it.
-	rctx, cancel := context.WithTimeout(ctx, u.request)
+	rctx, cancel := context.WithTimeoutCause(ctx, u.request, errRequestLimit)
 	req, err := http.NewRequestWithContext(rctx, r.Method, target, bytes.NewReader(body))
 	if err != nil {
 		cancel()
@@ -236,6 +251,9 @@ func (g *Gateway) forward(ctx context.Context, u *unit, r *http.Request, fields 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
 	if err != nil {
+		if context.Cause(rctx) == errRequestLimit {
+			err = errRequestLimit
+		}
 		cancel()
 		return nil, err
 	}

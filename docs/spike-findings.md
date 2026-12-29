@@ -432,3 +432,28 @@ Image `sha-13e40a4`, IQ2_XS from `baibairui/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS`
   not in; new engines must support it or say why not.
 - **FlashBoot is a per-plan quota**, so the fleet config needs it per unit and
   the reconciler must report the limit clearly.
+
+## Qwen4-35B through the gateway, cached (2026-12-29)
+
+`Qwen4-35B-A3B` UD-Q4_K_XL with its picture reader, llama.cpp b13741
+(`sha-8018a34`), RTX A5000, `ctx_size: 16384`, `parallel: 1`,
+`n_gpu_layers: auto`. Cached from a public mirror that holds only this size
+(37 GB); Unsloth's own repository holds every size, about 1 TB, and RunPod
+caches whole repositories.
+
+| | First start | Second start, from zero |
+|---|---|---|
+| Request to first token | about 26 min after the endpoint was created | 120 s |
+| Of which agent start to ready | 16 s | 42 s |
+| Code, 600 tokens (two prompts) | 114 and 131 tok/s | 96 and 129 tok/s |
+| Accepted drafts (same prompts) | 418/542, 423/526 | the same |
+| 1280x800 picture of a table, to first token | 2.8 s | 2.4 s |
+| Codes and values read correctly | 24/24, 24/24 | 24/24, 24/24 |
+
+- No worker was listed at all for most of the first wait. The first request ran
+  into `cold_start: 15m` and got a clear error; use 30m for the first start of
+  a newly cached model.
+- The model's MTP head was found and used without any setting.
+- Streaming, keep-alives and a streamed tool call worked. Asked for two cities,
+  the model called the tool for one; `parallel_tool_calls` was not set.
+- The worker scaled to zero after the idle timeout.

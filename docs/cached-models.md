@@ -26,7 +26,8 @@ Measurements are in
 Set `cached: true` on the unit's `model`; `gateway fleet apply` does the rest.
 Only the repository of the main model is cached; projector and draft files from
 other repositories are still downloaded. The first start after setting it waits
-for RunPod to copy the repository: with 68 GB it took 20 minutes, so raise
+for RunPod to copy the repository: it took 20 minutes with 68 GB and 25 with 37 GB
+(including the wait for a GPU), so raise
 `timeouts.cold_start` or send a first request ahead of time. Choose a repository that holds little
 else (see below). Setting and removing it through `apply` works on RunPod. Private
 repositories have not been tried.

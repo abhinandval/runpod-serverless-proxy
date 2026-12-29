@@ -122,7 +122,9 @@ Strata, from reading its `setup.py` and `docker/entrypoint.sh` at v0.2.7:
   cores, more in proportion. `engine_args: {vision: gpu}` switches back. On the
   CPU Strata would also cut a picture to 300 tokens; our image keeps the GPU's
   limit of 1024, or `vision_tokens`. For llama.cpp the same choice is
-  `engine_args: {mmproj_offload: false}`. Not measured on RunPod yet.
+  `engine_args: {mmproj_offload: false}`, not measured. Measured once for
+  Strata: 12 to 14 s for a new 1024-token picture, and text was much slower than
+  before, for a cause not settled (see Open items).
 - **Settings:** Strata is configured through environment variables (`MODEL`,
   `FAMILY`, `CONTEXT`, `PARALLEL`, `VISION` ...). The unit sets them directly;
   the agent only adds `PORT`, `MODEL_PATH` and `API_KEY`.
@@ -374,6 +376,18 @@ instance or asynchronous jobs are needed.
 
 ## Open items
 
+- **Strata text speed (parked).** With pictures read on the CPU, text ran at
+  about 10 tok/s instead of about 100. Suspected: Strata's setup sizes for the
+  host's RAM, not the container's limit, and keeps a 28.8 GB table in RAM that
+  does not fit. Next step: run once with `engine_args: {strata_set:
+  "ple-io=direct"}` and once with `vision: gpu`, then fix the default. Do not
+  rely on Strata units until then. Details in spike-findings.md.
+- The gateway does not notice workers that still run old settings (`isStale`).
+- Parallel tool calls with Qwen4: asked for two cities, it called for one.
+  Try `parallel_tool_calls: true`.
+- Private or gated repositories: neither the token secret on a worker nor the
+  cache has been tried with one. Needed before moving to our own private repos.
+- FlashBoot through `apply` has not been tried.
 - Skipping Strata's SHA-256 pass for the Unsloth files, which it pins by hash.
 - The 5.5 minute request cap on long generations.
 - Account balance: the API has a balance schema that has not been called yet.

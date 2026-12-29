@@ -16,9 +16,11 @@ Starter engines: llama.cpp and Strata, each from our own image.
 
 ## Status
 
-**Phase 1 in progress.** The measurement spike is done and the design is fixed.
-The unit agent, the llama.cpp and Strata engine images, the gateway core with
-request records (SQLite) and the fleet reconciler exist.
+**The Phase 1 build order is done.** The unit agent, the llama.cpp and Strata
+engine images, the gateway core with request records (SQLite) and the fleet
+reconciler exist and have run on RunPod. llama.cpp units are ready to use; Strata
+units have an open speed problem. What is left is in the design's
+[open items](docs/design.md#open-items).
 
 - [spike/README.md](spike/README.md): how to run the spike
 - [docs/design.md](docs/design.md): Phase 1 design

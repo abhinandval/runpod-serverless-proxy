@@ -393,6 +393,23 @@ Image `sha-13e40a4`, IQ2_XS from `baibairui/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS`
 - Strata fetched its 0.9 GB vision projector itself at the start that was
   checked, before the file was baked into our image.
 
+### Strata with pictures read on the CPU (2026-12-29, stopped early)
+
+Same model and card, `sha-5031e35`, `VISION=cpu`, 1024 tokens per picture. The
+comparison with the GPU reader was stopped, so the cause below is not proven.
+
+- A new 1280x800 picture took 12 to 14 s to read; the same one again about 1 s.
+  Small text: 68 of 72 codes and 72 of 72 values correct.
+- Text ran at 10 to 70 tok/s and ended at 11, against about 100 in the run
+  above. The container used 43.4 of 46.6 GiB, against 37 to 38 before.
+- Likely cause, from Strata's source: `setup.py` reads the host's RAM (503 GB)
+  and passes `--ple-io ram`, which keeps the 28.8 GB n-gram table in RAM. With
+  33.8 GB of experts already there it cannot fit in the container, so its pages
+  are dropped and read again. The engine's own check does respect container
+  limits, but an explicit flag overrides it. The flag was there in the fast run
+  too, so the CPU reader's extra RAM, or a slow host, may also play a part.
+- Untested workaround: `engine_args: {strata_set: "ple-io=direct"}`.
+
 ## Decisions
 
 - **Primary endpoint type: load balancer.** It needs no handler code, works with

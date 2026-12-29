@@ -346,8 +346,9 @@ the client did not ask for it.
 
 **Open:** after a change to the container settings, running workers keep the old
 ones, and so can a standby worker that starts more than a minute later. `apply`
-says so and does nothing about it. RunPod marks such workers `isStale`, which
-`apply` could wait on.
+says so, and with `-wait` it reports and waits until RunPod marks no worker
+`isStale`, for at most 15 minutes. It can be run again later just to check. The
+gateway itself does not look at this.
 
 ## Build order
 

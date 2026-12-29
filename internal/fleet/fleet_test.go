@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/config"
 	"github.com/abhinandval/runpod-serverless-proxy/internal/record"
@@ -50,6 +51,7 @@ type fakeRunPod struct {
 	writes    []string          // method and path of everything but GET
 	reject    func(method, path string) (status int, detail string)
 	override  map[string]any // values used instead of what a create asks for
+	stale     []int          // stale workers in each answer; the last one repeats
 	next      int
 }
 
@@ -151,6 +153,15 @@ func (f *fakeRunPod) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		f.endpoints[body["id"].(string)] = body
 		answer(201, body)
+	case id == "workers":
+		workers := []map[string]any{{"id": "fresh", "status": "RUNNING"}}
+		for range f.stale[0] {
+			workers = append(workers, map[string]any{"id": "old", "status": "THROTTLED", "isStale": true})
+		}
+		if len(f.stale) > 1 {
+			f.stale = f.stale[1:]
+		}
+		answer(200, map[string]any{"workers": workers})
 	case f.endpoints[id] == nil:
 		answer(404, map[string]any{"title": "Not Found", "detail": "endpoint not found"})
 	case r.Method == http.MethodPatch:
@@ -634,5 +645,26 @@ func TestApplyCachedModel(t *testing.T) {
 	}
 	if _, err := apply(t, f, plain, store, false); err != nil || len(f.cached) != 0 || strings.HasPrefix(f.writes[0], "PATCH") {
 		t.Errorf("err = %v cached = %v writes = %v", err, f.cached, f.writes)
+	}
+}
+
+func TestWaitForOldWorkers(t *testing.T) {
+	f := newFake(t)
+	var log strings.Builder
+	a := &Applier{Client: f.client(), Logf: func(s string, v ...any) { fmt.Fprintf(&log, s+"\n", v...) }}
+	p := &Plan{Steps: []Step{{Unit: "qwen", EndpointID: "ep1", Action: Update}, {Unit: "gone", EndpointID: "ep2", Action: Delete}}}
+
+	f.stale = []int{0, 2, 2, 1, 0, 0} // the first answer comes before RunPod marks them
+	if err := a.Wait(context.Background(), p, time.Millisecond, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	want := "qwen: 2 of 3 workers still have old settings\nqwen: 1 of 2 workers still have old settings\nqwen: no worker has old settings\n"
+	if log.String() != want {
+		t.Errorf("log:\n%swant:\n%s", log.String(), want)
+	}
+
+	f.stale = []int{1}
+	if err := a.Wait(context.Background(), p, time.Millisecond, 30*time.Millisecond); err == nil || !strings.Contains(err.Error(), "gave up after 30ms") {
+		t.Errorf("err = %v", err)
 	}
 }

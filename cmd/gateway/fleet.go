@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/abhinandval/runpod-serverless-proxy/internal/config"
 	"github.com/abhinandval/runpod-serverless-proxy/internal/fleet"
@@ -21,7 +22,14 @@ const fleetUsage = `usage: gateway fleet <command> [-config config.yaml]
   plan    show how RunPod differs from the configuration; changes nothing
   apply   show the plan, ask, then make the changes
           -prune  also delete endpoints whose unit was removed
-          -yes    do not ask`
+          -yes    do not ask
+          -wait   then wait until no worker has old settings, up to 15 minutes`
+
+// How often and how long -wait looks for workers with old settings.
+const (
+	waitEvery = 5 * time.Second
+	waitLimit = 15 * time.Minute
+)
 
 // runFleet handles `gateway fleet ...`.
 func runFleet(ctx context.Context, args []string) error {
@@ -30,12 +38,13 @@ func runFleet(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet("gateway fleet "+args[0], flag.ExitOnError)
 	path := fs.String("config", "config.yaml", "path to the configuration file")
-	var prune, yes bool
+	var prune, yes, wait bool
 	switch args[0] {
 	case "plan":
 	case "apply":
 		fs.BoolVar(&prune, "prune", false, "also delete endpoints whose unit was removed from the configuration")
 		fs.BoolVar(&yes, "yes", false, "apply without asking")
+		fs.BoolVar(&wait, "wait", false, "wait until no worker has old settings, up to 15 minutes")
 	default:
 		return fmt.Errorf("unknown command %q\n%s", args[0], fleetUsage)
 	}
@@ -53,7 +62,7 @@ func runFleet(ctx context.Context, args []string) error {
 	}
 	mc := manage.New(cfg.Fleet.ManagementKey)
 	if args[0] == "apply" {
-		return fleetApply(ctx, cfg, mc, prune, yes)
+		return fleetApply(ctx, cfg, mc, prune, yes, wait)
 	}
 	return fleetPlan(ctx, cfg, mc)
 }
@@ -76,7 +85,7 @@ func fleetPlan(ctx context.Context, cfg *config.Config, mc *manage.Client) error
 	return blocked(p)
 }
 
-func fleetApply(ctx context.Context, cfg *config.Config, mc *manage.Client, prune, yes bool) error {
+func fleetApply(ctx context.Context, cfg *config.Config, mc *manage.Client, prune, yes, wait bool) error {
 	if cfg.Gateway.Database == "" {
 		return errors.New("gateway.database is not set: apply needs it to remember which endpoints are ours")
 	}
@@ -106,6 +115,11 @@ func fleetApply(ctx context.Context, cfg *config.Config, mc *manage.Client, prun
 	}
 	if p.Count(fleet.Create) > 0 {
 		fmt.Println("restart the gateway if it is running, so that it finds the new endpoints")
+	}
+	if wait {
+		if err := a.Wait(ctx, p, waitEvery, waitLimit); err != nil {
+			return err
+		}
 	}
 	return blocked(p)
 }

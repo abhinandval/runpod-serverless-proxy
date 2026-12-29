@@ -50,7 +50,8 @@ mise run gateway -- fleet apply
 ```
 
 shows it again, asks, and makes the changes. Endpoints of removed units are
-deleted only with `--prune`. The ids of the endpoints it created are in
+deleted only with `--prune`. After a change,
+workers can keep the old settings for some minutes; `-wait` waits until none has. The ids of the endpoints it created are in
 `gateway.database`: keep that file. The gateway finds its endpoints there.
 
 ## Request history

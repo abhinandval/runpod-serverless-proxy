@@ -11,7 +11,8 @@ COPY internal/agent ./internal/agent
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/agent ./cmd/agent
 
 # Pinned by digest so an upstream rebuild cannot change the engine under us.
-FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:ae96e52f8b2106ea82bad786ee2d08bb9b0a8c93403df9c27ae1bf065a118089
+# This is build b13741 of 2026-12-28; Qwen4 needs a build from 2026-12-03 or later.
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:10d74142ccd8580406e68b1da47d449abec619627e80fb1cce10fc75734fdc3a
 
 # The agent downloads models with the Hugging Face CLI, which needs Python.
 RUN apt-get update \

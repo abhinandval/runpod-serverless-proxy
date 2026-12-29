@@ -132,3 +132,52 @@ func TestErrorsAndRateLimitRetry(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestUpdateSendsTheWholeGPUBlock(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		want := `{"gpu":{"pools":["AMPERE_24"],"excludedTypes":[],"count":1,"allowedCudaVersions":[],"minCudaVersion":""}}`
+		if r.Method != http.MethodPatch || string(raw) != want {
+			t.Errorf("%s body = %s, want %s", r.Method, raw, want)
+		}
+		io.WriteString(w, `{"id":"ep1"}`)
+	})
+	_, err := c.UpdateEndpoint(context.Background(), "ep1", UpdateEndpointRequest{GPU: &UpdateGPUConfig{
+		Pools: []string{"AMPERE_24"}, ExcludedTypes: []string{}, Count: 1, AllowedCudaVersions: []string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	var seen []string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var raw []byte
+		if r.Body != nil {
+			raw, _ = io.ReadAll(r.Body)
+		}
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+string(raw))
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"secrets":[{"id":"s1","name":"rsp-hf-token"}]}`)
+			return
+		}
+		io.WriteString(w, `{"id":"s1","name":"rsp-hf-token"}`)
+	})
+	ctx := context.Background()
+	list, err := c.ListSecrets(ctx)
+	if err != nil || len(list) != 1 || list[0].ID != "s1" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if s, err := c.CreateSecret(ctx, "rsp-hf-token", "v1"); err != nil || s.ID != "s1" {
+		t.Fatalf("create = %+v, %v", s, err)
+	}
+	if err := c.UpdateSecret(ctx, "s1", "v2"); err != nil {
+		t.Fatal(err)
+	}
+	if seen[1] != `POST /v2/account/secrets {"name":"rsp-hf-token","value":"v1"}` || seen[2] != `PATCH /v2/account/secrets/s1 {"value":"v2"}` {
+		t.Errorf("requests = %q", seen)
+	}
+	if got := SecretRef("rsp-hf-token"); got != "{{ RUNPOD_SECRET_rsp-hf-token }}" {
+		t.Errorf("ref = %q", got)
+	}
+}

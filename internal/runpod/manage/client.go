@@ -283,3 +283,30 @@ func (c *Client) ListServerlessGPUs(ctx context.Context) ([]GPUType, error) {
 	}
 	return out.GPUs, nil
 }
+
+// ListSecrets returns the account's secrets, without their values.
+func (c *Client) ListSecrets(ctx context.Context) ([]Secret, error) {
+	var out struct {
+		Secrets []Secret `json:"secrets"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v2/account/secrets", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Secrets, nil
+}
+
+// CreateSecret stores a new secret. Names are unique and cannot be changed.
+func (c *Client) CreateSecret(ctx context.Context, name, value string) (*Secret, error) {
+	var out Secret
+	body := map[string]string{"name": name, "value": value}
+	if err := c.do(ctx, http.MethodPost, "/v2/account/secrets", nil, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateSecret replaces a secret's value.
+func (c *Client) UpdateSecret(ctx context.Context, id, value string) error {
+	body := map[string]string{"value": value}
+	return c.do(ctx, http.MethodPatch, "/v2/account/secrets/"+url.PathEscape(id), nil, body, nil)
+}

@@ -41,6 +41,17 @@ type GPUConfig struct {
 	MinCudaVersion      string   `json:"minCudaVersion,omitempty"`
 }
 
+// UpdateGPUConfig replaces an endpoint's whole GPU selection. Every field is
+// always sent, because an omitted one can keep or clear the old value depending
+// on the field: empty lists and an empty MinCudaVersion clear the constraint.
+type UpdateGPUConfig struct {
+	Pools               []string `json:"pools"`
+	ExcludedTypes       []string `json:"excludedTypes"`
+	Count               int      `json:"count"`
+	AllowedCudaVersions []string `json:"allowedCudaVersions"`
+	MinCudaVersion      string   `json:"minCudaVersion"`
+}
+
 // Workers holds worker-count and timeout settings, all in seconds.
 type Workers struct {
 	Min         *int `json:"min,omitempty"`
@@ -97,12 +108,12 @@ type CreateEndpointRequest struct {
 // UpdateEndpointRequest patches an endpoint; only non-zero fields are sent.
 type UpdateEndpointRequest struct {
 	Container
-	Name      string     `json:"name,omitempty"`
-	GPU       *GPUConfig `json:"gpu,omitempty"`
-	Workers   *Workers   `json:"workers,omitempty"`
-	Scaling   *Scaling   `json:"scaling,omitempty"`
-	Timeout   int        `json:"timeout,omitempty"`
-	Flashboot string     `json:"flashboot,omitempty"`
+	Name      string           `json:"name,omitempty"`
+	GPU       *UpdateGPUConfig `json:"gpu,omitempty"`
+	Workers   *Workers         `json:"workers,omitempty"`
+	Scaling   *Scaling         `json:"scaling,omitempty"`
+	Timeout   int              `json:"timeout,omitempty"`
+	Flashboot string           `json:"flashboot,omitempty"`
 }
 
 // Worker is one serverless worker (one pod).
@@ -159,6 +170,16 @@ type Tag struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
 }
+
+// Secret is an account-level secret. Its value can be written but never read.
+type Secret struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// SecretRef is what an environment variable holds to receive the secret's value
+// when a worker starts.
+func SecretRef(name string) string { return "{{ RUNPOD_SECRET_" + name + " }}" }
 
 // GPUType is a catalog entry. Pool is the id used in GPUConfig.Pools.
 type GPUType struct {

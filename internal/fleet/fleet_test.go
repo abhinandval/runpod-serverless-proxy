@@ -492,7 +492,7 @@ func TestApplyLifecycle(t *testing.T) {
 	if err != nil || fmt.Sprint(f.writes) != "[PATCH /v2/account/secrets/id-rsp-hf-token PATCH /v2/serverless/ep1]" {
 		t.Fatalf("update: %v writes %v", err, f.writes)
 	}
-	if f.secrets["rsp-hf-token"] != "hf_2" || !strings.HasSuffix(f.endpoints["ep1"]["image"].(string), ":sha-def") || !strings.Contains(log, "may still answer the first requests") {
+	if f.secrets["rsp-hf-token"] != "hf_2" || !strings.HasSuffix(f.endpoints["ep1"]["image"].(string), ":sha-def") || !strings.Contains(log, "may still start with the old settings") {
 		t.Errorf("after the update: %v %v\n%s", f.secrets, f.endpoints["ep1"], log)
 	}
 

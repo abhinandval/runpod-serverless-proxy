@@ -101,7 +101,7 @@ func (a *Applier) step(ctx context.Context, prefix string, s Step) error {
 		}
 		a.Logf("%s: updated endpoint %s", s.Unit, s.EndpointID)
 		if ep.Version != nil && *ep.Version != s.version {
-			a.Logf("%s: workers started before this change may still answer the first requests", s.Unit)
+			a.Logf("%s: standby workers may still start with the old settings and answer the first requests", s.Unit)
 		}
 		return settled(ep, s.want.CreateEndpointRequest)
 	case Create:
